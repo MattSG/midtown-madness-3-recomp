@@ -27,6 +27,16 @@ The game is compiled on your PC from your own disc, so a few build tools are nee
     libasound2-dev libpulse-dev libpipewire-0.3-dev libudev-dev libdbus-1-dev libvulkan-dev
   ```
 
+- **Linux** (Arch/CachyOS, x86-64 with a Vulkan driver). CMake uses an installed
+  SDL3 or builds it automatically if missing.
+
+  ```sh
+  sudo pacman -S --needed base-devel git python cmake ninja pkgconf openssl ffmpeg \
+    libx11 libxext libxrandr libxcursor libxi libxss libxtst libxkbcommon wayland \
+    wayland-protocols libglvnd libdrm mesa alsa-lib libpulse libpipewire systemd-libs \
+    dbus vulkan-headers vulkan-icd-loader
+  ```
+
 Then download the builder from [Releases](https://github.com/MattSG/midtown-madness-3-recomp/releases/latest)
 (on Linux, `chmod +x mm3-builder-linux` first) and run it:
 

@@ -6,6 +6,7 @@
 #   set(XBOXRECOMP_INPUT_SDL2 OFF)          # no SDL2 beside SDL3
 #   set(XBOXRECOMP_BUILD_D3D8 OFF)
 #   set(XBOXRECOMP_DIR tools/xboxrecomp)
+#   include(src/host_sdl3/xbox_sdl3.cmake)
 #   add_subdirectory(src/host_sdl3)         # BEFORE the toolkit: it defines xbox_d3d8
 #   add_subdirectory(${XBOXRECOMP_DIR} ...)
 #   target_link_libraries(<game> PRIVATE xboxrecomp mm3_host_sdl3)
@@ -21,7 +22,6 @@ if(NOT XBOXRECOMP_DIR)
     message(FATAL_ERROR "set XBOXRECOMP_DIR to the xboxrecomp checkout before host_sdl3")
 endif()
 include(${XBOXRECOMP_DIR}/cmake/Nv2aHlsl.cmake)   # NV2A_HLSL_PARTS
-include(xbox_sdl3)      # SDL3 and SDL_shadercross
 include(Dxc)
 include(Nv2aSdlgpu)     # xbr_sdlgpu_shaders()
 
