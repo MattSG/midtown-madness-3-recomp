@@ -32,20 +32,33 @@ if(NOT TARGET SDL3_shadercross::SDL3_shadercross-static)
     set(SDLSHADERCROSS_SPIRVCROSS_SHARED OFF CACHE BOOL "" FORCE)
     FetchContent_Declare(shadercross
         GIT_REPOSITORY https://github.com/libsdl-org/SDL_shadercross.git
+        # A commit pin: not shallow, which only fetches branch tips and stops
+        # finding this commit once upstream main moves on.
         GIT_TAG 1ff05bec573988a98ef9e0260b4da44f512b8367
-        GIT_SHALLOW TRUE
         GIT_SUBMODULES_RECURSE TRUE)
     FetchContent_MakeAvailable(shadercross)
 endif()
 
 # DXC loads dxcompiler.dll / dxil.dll at run time. Without the vendored copies
 # next to the executable the loader finds a system dxcompiler.dll, which has no
-# SPIR-V back end ("SPIR-V CodeGen not available"). Call this for every
-# executable that compiles shaders.
+# SPIR-V back end ("SPIR-V CodeGen not available"). Off Windows the shared
+# libdxcompiler.so goes beside the executable too, found through $ORIGIN, so
+# the executable's folder runs anywhere once the build tree is gone. Call this
+# for every executable that compiles shaders.
 function(xbox_copy_dxc target)
     if(WIN32 AND TARGET dxcompiler AND TARGET dxildll)
         add_custom_command(TARGET ${target} POST_BUILD
             COMMAND ${CMAKE_COMMAND} -E copy_if_different
                 $<TARGET_FILE:dxcompiler> $<TARGET_FILE:dxildll> $<TARGET_FILE_DIR:${target}>)
+    elseif(NOT WIN32 AND TARGET dxcompiler)
+        set_property(TARGET ${target} APPEND PROPERTY BUILD_RPATH "$ORIGIN")
+        set(copy $<TARGET_FILE_DIR:${target}>/$<TARGET_SONAME_FILE_NAME:dxcompiler>)
+        # Debug information is ~940 MB of its ~970 MB in a RelWithDebInfo build.
+        set(strip "")
+        if(CMAKE_STRIP)
+            set(strip COMMAND ${CMAKE_STRIP} --strip-debug ${copy})
+        endif()
+        add_custom_command(TARGET ${target} POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:dxcompiler> ${copy} ${strip})
     endif()
 endfunction()

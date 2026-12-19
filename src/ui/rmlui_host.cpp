@@ -141,7 +141,8 @@ int rmlui_host_run(const RmlUiHostOptions *options, const RmlUiHostClient *clien
 /* Candidate sans-serif pairs, regular then bold, in the order a host tries them. */
 int rmlui_host_load_sans_fonts(const char *family)
 {
-    /* Regular, bold, bold italic (the bold italic is optional: a wordmark, no other text). */
+    /* Regular, bold, bold italic. A missing face takes the nearest one found (Ubuntu's
+     * fonts-dejavu-core has no bold italic): RmlUi draws no text in a style it has no face for. */
     static const char *const faces[][3] = {
         {"C:/Windows/Fonts/segoeui.ttf", "C:/Windows/Fonts/segoeuib.ttf", "C:/Windows/Fonts/segoeuiz.ttf"},
         {"/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
@@ -167,17 +168,20 @@ int rmlui_host_load_sans_fonts(const char *family)
         fclose(regular);
         Rml::LoadFontFace(pair[0], family, Rml::Style::FontStyle::Normal,
                           Rml::Style::FontWeight::Normal, true);
-        bold = fopen(pair[1], "rb");
-        if (bold) {
+        const char *bold_face = pair[0];
+        if ((bold = fopen(pair[1], "rb")) != NULL) {
             fclose(bold);
-            Rml::LoadFontFace(pair[1], family, Rml::Style::FontStyle::Normal,
-                              Rml::Style::FontWeight::Bold);
+            bold_face = pair[1];
         }
+        Rml::LoadFontFace(bold_face, family, Rml::Style::FontStyle::Normal,
+                          Rml::Style::FontWeight::Bold);
+        const char *bold_italic = bold_face;
         if ((bold = fopen(pair[2], "rb")) != NULL) {
             fclose(bold);
-            Rml::LoadFontFace(pair[2], family, Rml::Style::FontStyle::Italic,
-                              Rml::Style::FontWeight::Bold);
+            bold_italic = pair[2];
         }
+        Rml::LoadFontFace(bold_italic, family, Rml::Style::FontStyle::Italic,
+                          Rml::Style::FontWeight::Bold);
         return 1;
     }
     return 0;

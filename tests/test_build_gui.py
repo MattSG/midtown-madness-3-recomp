@@ -20,17 +20,41 @@ class BuilderTests(unittest.TestCase):
         self.assertEqual(build_gui.graphics_options('Linux'), {'Vulkan': ('SDL3_GPU', 'vulkan')})
         self.assertEqual(build_gui.launch_env('vulkan')['RECOMP_SDL_GPU_DRIVER'], 'vulkan')
 
-    def test_packaged_builder_uses_checkout_and_external_python(self):
+    def test_standalone_downloads_builds_installs_and_cleans_up(self):
+        exe_name = 'mm3_recomp.exe' if build_gui.os.name == 'nt' else 'mm3_recomp'
         with tempfile.TemporaryDirectory() as temp:
-            repo = Path(temp)
-            iso = repo / 'disc.iso'
-            with patch.object(build_gui.sys, 'frozen', True, create=True), patch.object(build_gui.shutil, 'which', return_value='external-python'), patch.object(build_gui, 'check_disc'), patch.object(build_gui, 'run_command') as run:
-                exe = build_gui.run_build(iso, 'SDL3_GPU', lambda line: None, repo)
-            args = run.call_args.args
-            self.assertEqual(args[0][0], 'external-python')
-            self.assertEqual(args[0][2], repo / 'scripts/setup.py')
-            self.assertEqual(args[2], repo)
-            self.assertTrue(str(exe).startswith(str(repo)))
+            out = Path(temp) / 'MidtownMadness3'
+            def fake(cmd, emit, cwd):
+                if cmd[0] == 'git':
+                    repo = Path(cmd[-1])
+                    (repo / 'scripts').mkdir(parents=True)
+                    (repo / 'scripts/setup.py').touch()
+                    (repo / '.git').mkdir()
+                    (repo / '.git/object').touch()
+                    (repo / '.git/object').chmod(0o444)  # git's objects are read-only
+                    return
+                self.assertEqual(cmd[0], 'external-python')
+                repo = Path(cwd)
+                exe = repo / cmd[-1] / ('RelWithDebInfo' if build_gui.os.name == 'nt' else '') / exe_name
+                exe.parent.mkdir(parents=True)
+                exe.touch()
+                (exe.parent / 'SDL3.dll').touch()
+                (exe.parent / 'other_tool.exe').touch()
+                (repo / 'game_files/dsp').mkdir(parents=True)
+                (repo / 'game_files/dsp/gp.p.bin').touch()
+            with patch.object(build_gui.sys, 'frozen', True, create=True), \
+                    patch.object(build_gui.shutil, 'which', return_value='external-python'), \
+                    patch.object(build_gui, 'check_disc'), patch.object(build_gui, 'run_command', side_effect=fake) as run:
+                game = build_gui.run_build(Path(temp) / 'disc.iso', 'SDL3_GPU', lambda line: None, out)
+            self.assertEqual(run.call_args_list[0].args[0][:2], ['git', 'clone'])
+            self.assertEqual(game, out / exe_name)
+            self.assertTrue(game.is_file())
+            self.assertTrue((out / 'SDL3.dll').is_file())
+            self.assertFalse((out / 'other_tool.exe').exists())
+            self.assertTrue((out / 'game_files/dsp/gp.p.bin').is_file())
+            self.assertFalse((out / 'build-temp').exists())
+            with self.assertRaisesRegex(RuntimeError, 'without spaces'):
+                build_gui.run_build(Path(temp) / 'disc.iso', 'SDL3_GPU', lambda line: None, Path(temp) / 'Midtown Madness 3')
 
     def test_import_save_button_imports_into_the_save_folder(self):
         if build_gui.tk is None:

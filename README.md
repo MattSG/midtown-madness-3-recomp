@@ -13,43 +13,39 @@ and runs but needs testing. macOS is not supported.
 
 ## Build and play
 
-### Windows
+The game is compiled on your PC from your own disc, so a few build tools are needed:
 
-Install Python 3.12+, Git, CMake and Visual Studio 2022+ with **Desktop development
-with C++** and **C++ CMake tools for Windows**.
+- **Windows:** Python 3.12+, Git, CMake and Visual Studio 2022+ with **Desktop
+  development with C++** and **C++ CMake tools for Windows**.
+- **Linux** (Ubuntu/Debian; x86-64 with a Vulkan driver):
+
+  ```sh
+  sudo apt install git python3 python3-venv build-essential cmake ninja-build pkg-config \
+    libssl-dev libavcodec-dev libavformat-dev libavutil-dev libswscale-dev libswresample-dev \
+    libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxss-dev libxtst-dev \
+    libxkbcommon-dev libwayland-dev wayland-protocols libegl1-mesa-dev libdrm-dev libgbm-dev \
+    libasound2-dev libpulse-dev libpipewire-0.3-dev libudev-dev libdbus-1-dev libvulkan-dev
+  ```
+
+Then download the builder from [Releases](https://github.com/MattSG/midtown-madness-3-recomp/releases/latest)
+(on Linux, `chmod +x mm3-builder-linux` first) and run it:
+
+1. Choose your disc image (**Check SHA** verifies it) and an install folder
+   (its path must not contain spaces).
+2. Choose the graphics API, then **Build**. The builder downloads the source into
+   the install folder, builds (about 30 minutes the first time), installs the game
+   and deletes the temporary files. If it stops, **Build** again continues.
+3. **Launch game**, adjust settings, press **Play**. Later, run `mm3_recomp`
+   from the install folder.
+
+From a clone instead (for development):
 
 ```sh
 git clone --recurse-submodules https://github.com/MattSG/midtown-madness-3-recomp.git
 cd midtown-madness-3-recomp
+python scripts/build_gui.py                    # same window (Linux: needs python3-tk)
+python scripts/setup.py --iso "<disc image>"   # or the command line; then python scripts/play.py
 ```
-
-Run the builder from [Releases](https://github.com/MattSG/midtown-madness-3-recomp/releases/latest)
-or `python scripts/build_gui.py`:
-
-1. Choose your disc image (**Check SHA** verifies it).
-2. Choose **Direct3D 12** or **Vulkan**, then **Build**.
-3. **Launch game**, adjust settings, press **Play**.
-
-Command line instead:
-
-```powershell
-python scripts/setup.py --iso "<disc image>"
-.\build\RelWithDebInfo\mm3_recomp.exe
-```
-
-### Linux
-
-Needs an x86-64 system with Python, a C/C++ compiler, CMake, Ninja, pkg-config,
-OpenSSL, SDL3's build dependencies, a Vulkan driver, the FFmpeg development
-packages and Tkinter (`python3-tk`) for the builder.
-
-```sh
-python3 scripts/build_gui.py        # or:
-python3 scripts/setup.py --iso "<disc image>"
-./build/mm3_recomp
-```
-
-A standalone Linux builder is in Releases (`chmod +x mm3-builder-linux`).
 
 ### Discs
 
