@@ -3,6 +3,7 @@ import os
 import platform
 import queue
 import shutil
+import stat
 import subprocess
 import sys
 import threading
@@ -18,6 +19,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools' / 'saves'))
 import resign_save
 from extract_disc import CODE_SHA256, TESTED_IMAGES, Xiso, code_sha256, file_sha1
 from setup import REPO as SOURCE_REPO
+
+SOURCE_URL = 'https://github.com/MattSG/midtown-madness-3-recomp.git'
+# No spaces: DXC (built for the shader compiler) cannot build under a path with spaces.
+DEFAULT_INSTALL = (Path(os.environ.get('SystemDrive', 'C:') + '\\') if os.name == 'nt' else Path.home()) / 'Games' / 'MidtownMadness3'
 
 
 def graphics_options(system):
@@ -67,22 +72,66 @@ def check_disc(iso, emit):
         sha1, 'not a dump this project was tested with, but its code matches') + '\n')
 
 
-def run_build(iso, renderer, emit, repo=SOURCE_REPO):
+def remove_tree(path):
+    """rmtree that also deletes read-only files (git's objects on Windows)."""
+    def writable(func, name, _):
+        os.chmod(name, stat.S_IWRITE)
+        func(name)
+    if path.exists():
+        shutil.rmtree(path, onerror=writable)
+
+
+def install(repo, exe, out, move):
+    """The playable game: the executable, the libraries beside it and game_files/."""
+    for f in exe.parent.iterdir():
+        if f == exe or f.suffix.lower() in ('.dll', '.so') or '.so.' in f.name:
+            shutil.copy2(f, out / f.name)
+    game = out / 'game_files'
+    if move and not game.exists():
+        shutil.move(repo / 'game_files', game)
+    else:
+        shutil.copytree(repo / 'game_files', game, dirs_exist_ok=True)
+    return out / exe.name
+
+
+def run_build(iso, renderer, emit, out, repo=None):
+    """Builds into out. Without a source checkout (the standalone builder), the source
+    is downloaded into out/build-temp, which is removed once the game is installed."""
+    if repo is None and ' ' in str(out):
+        raise RuntimeError(f'Choose an install folder without spaces in its path, such as {DEFAULT_INSTALL}: '
+                           'the shader compiler cannot be built under a path with spaces.')
     check_disc(iso, emit)
+    out.mkdir(parents=True, exist_ok=True)
+    work = None
+    if repo is None:
+        work = repo = out / 'build-temp'
+        if not (repo / 'scripts/setup.py').is_file():
+            if not shutil.which('git'):
+                raise RuntimeError('git is required to download the source. Install it and retry.')
+            remove_tree(work)
+            emit('Downloading the source...\n')
+            run_command(['git', 'clone', '--depth', '1', '--recurse-submodules', '--shallow-submodules',
+                         SOURCE_URL, repo], emit, out)
     existing = repo / 'game_files/default.xbe'
     if existing.is_file():
         if code_sha256(existing.read_bytes()) != CODE_SHA256:
             raise RuntimeError('Existing game files are incompatible. Move game_files aside and retry.')
         emit('Existing game files will be reused.\n')
-    host = 'windows' if os.name == 'nt' else 'linux'
-    build_dir = f'build/gui-{host}-{renderer.lower()}'
-    emit(f'Building in {build_dir}...\n')
+    # Short paths in the standalone's temporary folder (Windows path limits); a
+    # clone keeps its own build/ untouched.
+    build_dir = 'build' if work else f"build/gui-{'windows' if os.name == 'nt' else 'linux'}-{renderer.lower()}"
+    emit(f'Building in {repo / build_dir}...\n')
     python = (shutil.which('python') if os.name == 'nt' else shutil.which('python3')) if getattr(sys, 'frozen', False) else sys.executable
     if not python:
         raise RuntimeError('Python 3 is required to build the game. Install it and retry.')
     run_command([python, '-u', repo / 'scripts/setup.py', '--iso', iso,
                  '--renderer', renderer, '--build-dir', build_dir], emit, repo)
-    return repo / build_dir / ('RelWithDebInfo/mm3_recomp.exe' if os.name == 'nt' else 'mm3_recomp')
+    exe = repo / build_dir / ('RelWithDebInfo/mm3_recomp.exe' if os.name == 'nt' else 'mm3_recomp')
+    emit(f'Installing into {out}...\n')
+    game = install(repo, exe, out, move=work is not None)
+    if work:
+        remove_tree(work)
+    return game
 
 
 class BuildWindow:
@@ -95,10 +144,10 @@ class BuildWindow:
         self.driver = None
         self.unrecognized_image = False
         self.image_sha1 = ''
-        self.repo = SOURCE_REPO if not getattr(sys, 'frozen', False) else Path.cwd()
+        self.repo = None if getattr(sys, 'frozen', False) else SOURCE_REPO
         root.title('Midtown Madness 3')
-        root.geometry('620x365')
-        root.minsize(580, 365)
+        root.geometry('620x430')
+        root.minsize(580, 430)
         root.protocol('WM_DELETE_WINDOW', self.close)
         style = ttk.Style(root)
         if 'vista' in style.theme_names():
@@ -117,6 +166,14 @@ class BuildWindow:
         self.entry.pack(side='left', fill='x', expand=True, ipady=3)
         self.browse = ttk.Button(row, text='Browse...', command=self.pick)
         self.browse.pack(side='left', padx=(8, 0))
+        ttk.Label(frame, text='Install folder').pack(anchor='w')
+        row = ttk.Frame(frame)
+        row.pack(fill='x', pady=(5, 14))
+        self.out = tk.StringVar(value=str(DEFAULT_INSTALL))
+        self.out_entry = ttk.Entry(row, textvariable=self.out)
+        self.out_entry.pack(side='left', fill='x', expand=True, ipady=3)
+        self.out_browse = ttk.Button(row, text='Browse...', command=self.pick_out)
+        self.out_browse.pack(side='left', padx=(8, 0))
         ttk.Label(frame, text='Graphics').pack(anchor='w')
         self.graphics = tk.StringVar(value=next(iter(self.options), 'Unsupported'))
         self.selector = ttk.Combobox(frame, textvariable=self.graphics, values=list(self.options), state='readonly')
@@ -154,7 +211,7 @@ class BuildWindow:
         if self.log.winfo_ismapped():
             self.log.pack_forget()
             self.details.configure(text='Show log')
-            self.root.geometry('620x365')
+            self.root.geometry('620x430')
         else:
             self.log.pack(fill='both', expand=True, pady=(12, 0))
             self.details.configure(text='Hide log')
@@ -166,20 +223,18 @@ class BuildWindow:
         if path:
             self.iso.set(path)
 
+    def pick_out(self):
+        path = filedialog.askdirectory(title='Folder to install the game in')
+        if path:
+            self.out.set(path)
+
     def start(self, check_only=False):
         iso = Path(self.iso.get().strip()).expanduser()
         if not self.iso.get().strip() or not iso.is_file():
             messagebox.showerror('Disc image', 'Choose an existing disc image first.', parent=self.root)
             return
         renderer, driver = self.options[self.graphics.get()]
-        if not check_only and not (self.repo / 'scripts/setup.py').is_file():
-            chosen = filedialog.askdirectory(title='Select your midtown-madness-3-recomp checkout')
-            if not chosen:
-                return
-            self.repo = Path(chosen)
-            if not (self.repo / 'scripts/setup.py').is_file():
-                messagebox.showerror('Checkout', 'Select the midtown-madness-3-recomp repository folder.', parent=self.root)
-                return
+        out = Path(self.out.get().strip() or DEFAULT_INSTALL).expanduser().resolve()
         self.busy = True
         self.exe = None
         self.unrecognized_image = False
@@ -189,6 +244,8 @@ class BuildWindow:
         self.play.configure(state='disabled')
         self.browse.configure(state='disabled')
         self.entry.configure(state='disabled')
+        self.out_entry.configure(state='disabled')
+        self.out_browse.configure(state='disabled')
         self.selector.configure(state='disabled')
         self.status.set('Checking disc...' if check_only else 'Checking disc and building...')
         def worker():
@@ -198,7 +255,7 @@ class BuildWindow:
                     check_disc(iso.resolve(), emit)
                     self.events.put(('checked', None))
                 else:
-                    exe = run_build(iso.resolve(), renderer, emit, self.repo)
+                    exe = run_build(iso.resolve(), renderer, emit, out, self.repo)
                     self.events.put(('done', (exe, driver)))
             except Exception as error:
                 self.events.put(('error', str(error)))
@@ -221,6 +278,8 @@ class BuildWindow:
             self.build.configure(state='normal')
             self.browse.configure(state='normal')
             self.entry.configure(state='normal')
+            self.out_entry.configure(state='normal')
+            self.out_browse.configure(state='normal')
             self.selector.configure(state='readonly')
             if kind == 'checked':
                 result = 'not in tested list' if self.unrecognized_image else 'matches tested image'
@@ -232,7 +291,7 @@ class BuildWindow:
                                 if self.unrecognized_image else 'Build complete. Ready to launch.')
                 self.play.configure(state='normal')
             else:
-                self.write(f'\nBuild stopped: {value}\n')
+                self.write(f'\nBuild stopped: {value}\nBuild again to continue from where it stopped.\n')
                 self.status.set('Check or build failed. See the log for details.')
         self.root.after(100, self.poll)
 
@@ -253,7 +312,7 @@ class BuildWindow:
 
     def launch(self):
         try:
-            subprocess.Popen([str(self.exe)], cwd=self.repo, env=launch_env(self.driver))
+            subprocess.Popen([str(self.exe)], cwd=self.exe.parent, env=launch_env(self.driver))
         except OSError as error:
             messagebox.showerror('Could not launch', str(error), parent=self.root)
 

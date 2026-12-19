@@ -53,7 +53,7 @@ if(NV2A_DEPTH_VIEW_SHADER)
     target_compile_definitions(mm3_host_sdl3 PRIVATE XBOXRECOMP_DEPTH_VIEW_SHADER=1)
 endif()
 
-# DXC (dxcompiler.dll, dxil.dll) and the toolkit's FFmpeg DLLs beside an executable.
+# DXC (dxcompiler.dll + dxil.dll, or libdxcompiler.so) and the toolkit's FFmpeg DLLs beside an executable.
 function(mm3_copy_runtime_dlls target)
     xbox_copy_runtime_dlls(${target})
     xbox_copy_dxc(${target})

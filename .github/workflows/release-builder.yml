@@ -94,4 +94,4 @@ jobs:
             echo "Release v${version} already exists."
             exit 0
           fi
-          gh release create "v${version}" packages/mm3-builder-windows/mm3-builder-windows.exe packages/mm3-builder-linux/mm3-builder-linux --target "$TARGET_SHA" --title "Builder ${version}" --notes "Standalone builder for Windows and Linux. Game files are not included."
+          gh release create "v${version}" packages/mm3-builder-windows/mm3-builder-windows.exe packages/mm3-builder-linux/mm3-builder-linux --target "$TARGET_SHA" --title "Builder ${version}" --notes "Builder for Windows and Linux: builds the game from your own disc image into a folder you choose. Needs the build tools listed in the README. Game files are not included."

@@ -157,6 +157,7 @@ def capture_dsp(exe, msvc):
         "RECOMP_PB_EXEC": "1", "RECOMP_USB": "1", "RECOMP_AUDIO_MUTE": "1",
         "RECOMP_DSP_PROGRAM_DIR": str(DSP_DIR),
         "MM3_PERFORMANCE_PROFILE": "LowPower", "MM3_SAVE_DIR": str(saves),
+        "RECOMP_START_HIDDEN": "1",
     })
     game = subprocess.Popen([str(exe)], cwd=REPO, env=env, stdin=subprocess.DEVNULL,
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
