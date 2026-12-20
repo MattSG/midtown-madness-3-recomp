@@ -163,6 +163,34 @@ static void prof_report(void)
     last = now;
 }
 
+/* Optional per-flip totals. A flip can submit several command buffers. */
+static FILE *s_stall_log;
+static int64_t s_acquire_ticks, s_submit_ticks, s_wait_ticks;
+
+static void wait_for_fence(SDL_GPUFence **fence)
+{
+    int64_t start = s_stall_log ? qpc() : 0;
+    SDL_WaitForGPUFences(s_dev, true, fence, 1);
+    if (s_stall_log) s_wait_ticks += qpc() - start;
+}
+
+static void log_stall(int64_t now, int64_t elapsed, int64_t pace)
+{
+    double ms = 1000.0 / qpf();
+    if (elapsed * ms >= 250.0) {
+        SDL_WindowFlags flags = s_window ? SDL_GetWindowFlags(s_window) : 0;
+        fprintf(s_stall_log,
+                "time_ms=%.0f fullscreen=%d focused=%d minimized=%d frame_ms=%.2f "
+                "acquire_ms=%.2f submit_ms=%.2f gpu_wait_ms=%.2f pace_ms=%.2f other_ms=%.2f\n",
+                now * ms, !!(flags & SDL_WINDOW_FULLSCREEN), !!(flags & SDL_WINDOW_INPUT_FOCUS),
+                !!(flags & SDL_WINDOW_MINIMIZED), elapsed * ms, s_acquire_ticks * ms,
+                s_submit_ticks * ms, s_wait_ticks * ms, pace * ms,
+                (elapsed - s_acquire_ticks - s_submit_ticks - s_wait_ticks - pace) * ms);
+        fflush(s_stall_log);
+    }
+    s_acquire_ticks = s_submit_ticks = s_wait_ticks = 0;
+}
+
 /* RECOMP_FRAME_CSV=<path>: one row per flip, as the D3D11 renderer writes. */
 static FILE *s_frame_csv_file;
 static int s_frame_csv_tried;
@@ -172,7 +200,20 @@ static void frame_csv_init(void)
 {
     if (!s_frame_csv_tried) {
         const char *e = getenv("RECOMP_FRAME_CSV");
+        const char *path = getenv("RECOMP_STALL_LOG");
         s_frame_csv_tried = 1;
+        if (path && *path) {
+            s_stall_log = fopen(path, "w");
+            if (s_stall_log) {
+                const char *video = SDL_GetCurrentVideoDriver();
+                const char *gpu = s_dev ? SDL_GetGPUDeviceDriver(s_dev) : NULL;
+                fprintf(s_stall_log, "video=%s gpu=%s threshold_ms=250\n",
+                        video ? video : "unknown", gpu ? gpu : "unknown");
+                fflush(s_stall_log);
+            } else {
+                perror("RECOMP_STALL_LOG");
+            }
+        }
         if (e && (s_frame_csv_file = fopen(e, "w")) != NULL) {
             setvbuf(s_frame_csv_file, NULL, _IOFBF, 1 << 16);
             fprintf(s_frame_csv_file, "qpc_ms,frame_ms,pace_ms,present_qpc_ms,present_ms\n");
@@ -194,6 +235,7 @@ static void frame_csv(int64_t pace)
     double ms;
     frame_csv_init();
     now = qpc();
+    if (s_stall_log) log_stall(now, prev ? now - prev : 0, pace);
     if (!s_frame_csv_file) { prev = now; return; }
     ms = 1000.0 / (double)qpf();
     if (prev) {
@@ -683,16 +725,25 @@ static void submit(SDL_GPUFence **fence)
     if (!s_cmd) return;
     if (s_vmap) { SDL_UnmapGPUTransferBuffer(s_dev, s_vtb); s_vmap = NULL; }
     if (s_imap) { SDL_UnmapGPUTransferBuffer(s_dev, s_itb); s_imap = NULL; }
+    int64_t submit_start = s_stall_log ? qpc() : 0;
     RECOMP_PROFILE_BEGIN("SDL GPU submission");
     if (fence) {
         *fence = SDL_SubmitGPUCommandBufferAndAcquireFence(s_cmd);
         /* Submitted, but no fence to wait on: a readback must not map until
          * the GPU is idle. */
-        if (!*fence) SDL_WaitForGPUIdle(s_dev);
+        if (!*fence) {
+            int64_t idle_start = s_stall_log ? qpc() : 0;
+            SDL_WaitForGPUIdle(s_dev);
+            if (s_stall_log) {
+                s_wait_ticks += qpc() - idle_start;
+                s_submit_ticks += idle_start - submit_start;
+            }
+        }
     } else {
         SDL_SubmitGPUCommandBuffer(s_cmd);
     }
     RECOMP_PROFILE_END();
+    if (s_stall_log && (!fence || *fence)) s_submit_ticks += qpc() - submit_start;
     s_cmd = NULL;
     s_cmd_serial++;
     s_vpos = s_ipos = s_upos = 0;
@@ -2720,7 +2771,7 @@ int nv2a_d3d_surface_read(uint32_t phys, uint32_t x, uint32_t y, uint32_t w, uin
     copy_end();
     submit(&fence);
     if (fence) {
-        SDL_WaitForGPUFences(s_dev, true, &fence, 1);
+        wait_for_fence(&fence);
         SDL_ReleaseGPUFence(s_dev, fence);
     }
     if ((m = (const uint8_t *)SDL_MapGPUTransferBuffer(s_dev, tb, false)) != NULL) {
@@ -3070,7 +3121,7 @@ static void zpass_collect(void)
     if (fence) {
         float avg = 0;
         const float *v;
-        SDL_WaitForGPUFences(s_dev, true, &fence, 1);
+        wait_for_fence(&fence);
         SDL_ReleaseGPUFence(s_dev, fence);
         v = (const float *)SDL_MapGPUTransferBuffer(s_dev, tb, false);
         if (v) { avg = *v; SDL_UnmapGPUTransferBuffer(s_dev, tb); }
@@ -3256,7 +3307,7 @@ static int writeback_finish(int wait)
     if (s_wb_fence) {
         if (!wait && !SDL_QueryGPUFence(s_dev, s_wb_fence))
             return 0;
-        SDL_WaitForGPUFences(s_dev, true, &s_wb_fence, 1);
+        wait_for_fence(&s_wb_fence);
         SDL_ReleaseGPUFence(s_dev, s_wb_fence);
         s_wb_fence = NULL;
     }
@@ -3392,7 +3443,7 @@ static void write_bmp(SDL_GPUTexture *tex, uint32_t w, uint32_t h, const char *p
     copy_end();
     submit(&fence);
     if (fence) {
-        SDL_WaitForGPUFences(s_dev, true, &fence, 1);
+        wait_for_fence(&fence);
         SDL_ReleaseGPUFence(s_dev, fence);
     }
     if ((m = (const uint8_t *)SDL_MapGPUTransferBuffer(s_dev, tb, false)) != NULL) {
@@ -3641,7 +3692,7 @@ static int record_frame(void)
     /* This slot's last frame: done several presents ago, handed to the writer thread now. */
     if (s_rec_fence[k]) {
         const uint8_t *m;
-        SDL_WaitForGPUFences(s_dev, true, &s_rec_fence[k], 1);
+        wait_for_fence(&s_rec_fence[k]);
         SDL_ReleaseGPUFence(s_dev, s_rec_fence[k]);
         s_rec_fence[k] = NULL;
         if (!out && (out = fopen(path, "wb")) != NULL) {
@@ -3675,7 +3726,7 @@ static int record_frame(void)
     if (s_kept_w * s_kept_h * 4 > cap) {
         int i;
         for (i = 0; i < RECV_SLOTS; i++) {
-            if (s_rec_fence[i]) { SDL_WaitForGPUFences(s_dev, true, &s_rec_fence[i], 1); SDL_ReleaseGPUFence(s_dev, s_rec_fence[i]); s_rec_fence[i] = NULL; }
+            if (s_rec_fence[i]) { wait_for_fence(&s_rec_fence[i]); SDL_ReleaseGPUFence(s_dev, s_rec_fence[i]); s_rec_fence[i] = NULL; }
             if (s_recv_tb[i]) SDL_ReleaseGPUTransferBuffer(s_dev, s_recv_tb[i]);
             s_recv_tb[i] = NULL;
         }
@@ -3719,10 +3770,12 @@ static int present_kept_image(FlipPacing *pacing)
     copy_end();
     flush_batch();
     if (!cmd()) return 0;
+    int64_t acquire_start = s_stall_log ? qpc() : 0;
     RECOMP_PROFILE_BEGIN("SDL GPU acquire swapchain");
     if (!SDL_WaitAndAcquireGPUSwapchainTexture(s_cmd, s_window, &sc, &sw, &sh))
         fail("SDL_WaitAndAcquireGPUSwapchainTexture");
     RECOMP_PROFILE_END();
+    if (s_stall_log) s_acquire_ticks += qpc() - acquire_start;
     if (sc) {
         SDL_GPUBlitInfo bi;
         memset(&bi, 0, sizeof bi);

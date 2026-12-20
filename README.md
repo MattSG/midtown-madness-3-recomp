@@ -57,6 +57,14 @@ python scripts/build_gui.py                    # same window (Linux: needs pytho
 python scripts/setup.py --iso "<disc image>"   # or the command line; then python scripts/play.py
 ```
 
+### Diagnosing Linux fullscreen freezes
+
+From the install folder, run `RECOMP_STALL_LOG="$HOME/mm3-stalls.txt" ./mm3_recomp`.
+Reproduce the freeze, wait for the picture to resume, then quit. Each run replaces
+the log. It records the SDL backends and frames taking at least 250 ms, including
+time spent acquiring the swapchain image, submitting commands, waiting for the GPU
+and pacing frames. Pauses and loading screens can also appear in the log.
+
 ### Discs
 
 Tested: the USA redump ISO and the Europe/Australia XISO. Other dumps work if their
