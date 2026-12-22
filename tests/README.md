@@ -13,7 +13,7 @@ Needs:
   A throwaway environment is enough: `python -m venv .venv-tests && .venv-tests/Scripts/pip install unicorn capstone`.
 - **Generated code:** `python scripts/setup.py --iso ...` must have produced `src/recomp/gen` first.
 
-The builder's own tests (`tests/test_build_gui.py`) need nothing else and are the only tests CI runs.
+The builder's own tests (`cargo test` in `builder/`) need Rust, Python and nothing else.
 `tools/game_test/` holds the runtime harness (needs the built game and extracted assets).
 
 `tools/run_regressions.ps1` runs every regression and `test_*.py` in the VS environment and prints a summary (`-Filter` narrows it).

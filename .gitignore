@@ -21,6 +21,8 @@ node_modules/
 # Build and runtime evidence
 conformance_tmp/
 build*/
+!/builder/
+/builder/target*/
 out/
 logs/
 captures/
