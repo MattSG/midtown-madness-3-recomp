@@ -1,0 +1,3 @@
+# No Visual C++ runtime to install: the Windows builder is one self-contained executable.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

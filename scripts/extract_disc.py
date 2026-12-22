@@ -24,7 +24,7 @@ try:
 finally:
     # The toolkit's `tools` is a regular package, so while it stays imported it
     # hides this repo's `tools` namespace (tools.game_test) from every importer
-    # in the process, such as build_gui and the unit tests. Drop it again.
+    # in the process, such as the unit tests. Drop it again.
     sys.path.remove(_TOOLKIT)
     for _name in [n for n in sys.modules if n == 'tools' or n.startswith('tools.')]:
         del sys.modules[_name]

@@ -23,7 +23,7 @@ The game is compiled on your PC from your own disc, so a few build tools are nee
   sudo apt install git python3 python3-venv build-essential cmake ninja-build pkg-config \
     libssl-dev libavcodec-dev libavformat-dev libavutil-dev libswscale-dev libswresample-dev \
     libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxss-dev libxtst-dev \
-    libxkbcommon-dev libwayland-dev wayland-protocols libegl1-mesa-dev libdrm-dev libgbm-dev \
+    libxkbcommon-dev libxkbcommon-x11-0 libwayland-dev wayland-protocols libegl1-mesa-dev libdrm-dev libgbm-dev \
     libasound2-dev libpulse-dev libpipewire-0.3-dev libudev-dev libdbus-1-dev libvulkan-dev
   ```
 
@@ -32,7 +32,7 @@ The game is compiled on your PC from your own disc, so a few build tools are nee
 
   ```sh
   sudo pacman -S --needed base-devel git python cmake ninja pkgconf openssl ffmpeg \
-    libx11 libxext libxrandr libxcursor libxi libxss libxtst libxkbcommon wayland \
+    libx11 libxext libxrandr libxcursor libxi libxss libxtst libxkbcommon libxkbcommon-x11 wayland \
     wayland-protocols libglvnd libdrm mesa alsa-lib libpulse libpipewire systemd-libs \
     dbus vulkan-headers vulkan-icd-loader
   ```
@@ -53,8 +53,7 @@ From a clone instead (for development):
 ```sh
 git clone --recurse-submodules https://github.com/MattSG/midtown-madness-3-recomp.git
 cd midtown-madness-3-recomp
-python scripts/build_gui.py                    # same window (Linux: needs python3-tk)
-python scripts/setup.py --iso "<disc image>"   # or the command line; then python scripts/play.py
+python scripts/setup.py --iso "<disc image>"   # then python scripts/play.py
 ```
 
 ### Diagnosing Linux fullscreen freezes
@@ -125,6 +124,18 @@ Visual and gameplay fixes are on by default; cheats and developer features are o
 - [Contributing](CONTRIBUTING.md) · [Docs](docs/) · [Test harness](tools/game_test/README.md)
 - Car editor and model tools: [mm3-car-tools](https://github.com/MattSG/mm3-car-tools) (`tools/car-tools`).
 - Generic runtime fixes go to the [xboxrecomp fork](https://github.com/MattSG/xboxrecomp) (`tools/xboxrecomp`).
+
+## Uninstall
+
+Delete the install folder. Saves are kept in `%LOCALAPPDATA%\xboxrecomp` (Linux:
+`~/.local/share/xboxrecomp`); delete that too to remove them. Other xboxrecomp
+games may use the same folder.
+
+## Code signing policy
+
+Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by
+[SignPath Foundation](https://signpath.org). Approval is pending, so current releases are
+unsigned. See the full [code signing policy](docs/CODE_SIGNING.md) for roles and privacy.
 
 ## Legal
 
