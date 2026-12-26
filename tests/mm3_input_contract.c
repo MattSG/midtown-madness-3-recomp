@@ -9,6 +9,8 @@
 #include <string.h>
 
 size_t g_xbox_total_ram = 64u * 1024u * 1024u;
+/* The pad movie counts guest frames; none play here. */
+uint32_t nv2a_pb_exec_flip_count(void) { return 0; }
 static XINPUT_STATE host_state;
 static BOOL host_connected;
 static BOOL driving_context;
