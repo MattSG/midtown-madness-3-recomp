@@ -122,6 +122,7 @@ static const char *const s_prof_name[PROF_COUNT] = {
     "vertex", "texture", "draw", "cpu-sync", "writeback", "present", "pace", "exec(all)" };
 static int64_t s_prof[PROF_COUNT];
 static uint64_t s_prof_verts, s_prof_draws, s_prof_passes;
+static uint64_t s_prof_kicks, s_prof_hashed, s_prof_probed;
 static int s_prof_on = -1;
 
 void nv2a_d3d_prof_add(int slot, int64_t ticks, uint32_t verts)
@@ -152,12 +153,16 @@ static void prof_report(void)
     for (i = 0; i < PROF_COUNT; i++)
         fprintf(stderr, " %s %.2f", s_prof_name[i],
                 s_prof[i] * 1000.0 / (double)freq / (double)frames);
-    fprintf(stderr, " ms/frame | %llu verts %llu draws %llu passes/frame\n",
+    fprintf(stderr, " ms/frame | %llu verts %llu draws %llu passes/frame | qpc_ms=%.3f"
+            " | %.1f kicks, textures %.2f MB hashed %.1f probes/frame\n",
             (unsigned long long)(s_prof_verts / frames), (unsigned long long)(s_prof_draws / frames),
-            (unsigned long long)(s_prof_passes / frames));
+            (unsigned long long)(s_prof_passes / frames), now * 1000.0 / freq,
+            (double)s_prof_kicks / (double)frames, s_prof_hashed / 1048576.0 / (double)frames,
+            (double)s_prof_probed / (double)frames);
     fflush(stderr);
     memset(s_prof, 0, sizeof s_prof);
     s_prof_verts = s_prof_draws = s_prof_passes = 0;
+    s_prof_kicks = s_prof_hashed = s_prof_probed = 0;
     frames = 0;
     worst = 0;
     last = now;
@@ -261,12 +266,14 @@ static uint32_t s_epoch = 1;
 void nv2a_d3d_kick(void)
 {
     s_epoch++;
+    s_prof_kicks++;
 }
 
 /* Internal resolution relative to the guest's (see nv2a_d3d11.c). */
 static float s_scale = 1.0f, s_cur_sx = 1.0f, s_cur_sy = 1.0f;
 static uint32_t s_aniso = 16;
 static int s_world_trilinear = 1;
+static int s_texture_cache_reference;
 
 static NvOverlayHooks s_overlay;
 
@@ -502,8 +509,9 @@ static Op *op_add(OpKind kind)
 static uint8_t *s_last_uni[2][UNI_SLOTS];
 static uint32_t s_last_uni_len[2][UNI_SLOTS];
 static uint32_t s_last_uni_cmd;
+static int s_vsh_cache_reference;
 
-static void rec_uniform(int fragment, uint32_t slot, const void *data, uint32_t bytes)
+static int rec_uniform(int fragment, uint32_t slot, const void *data, uint32_t bytes)
 {
     Op *o;
     uint32_t off;
@@ -513,9 +521,9 @@ static void rec_uniform(int fragment, uint32_t slot, const void *data, uint32_t 
     }
     if (s_last_uni_len[fragment][slot] == bytes && s_last_uni[fragment][slot] &&
         !memcmp(s_last_uni[fragment][slot], data, bytes))
-        return;
+        return 1;
     if (!arena_push(data, bytes, &off) || !(o = op_add(fragment ? OP_FUNI : OP_VUNI)))
-        return;
+        return 0;
     o->slot = (uint8_t)slot;
     o->a = off;
     o->b = bytes;
@@ -529,6 +537,24 @@ static void rec_uniform(int fragment, uint32_t slot, const void *data, uint32_t 
             s_last_uni_len[fragment][slot] = 0;
         }
     }
+    return 1;
+}
+
+/* The NV2A interpreter publishes revisions for these two vertex slots.
+ * Skip the byte comparison when neither the command list nor its data changed. */
+static void rec_vsh_uniform(uint32_t slot, const void *data, uint32_t bytes, uint32_t version)
+{
+    typedef struct {
+        const void *data;
+        uint32_t command, version;
+    } VshStamp;
+    static VshStamp stamps[2];
+    VshStamp *stamp = &stamps[slot - 2];
+    if (!s_vsh_cache_reference && stamp->data == data && stamp->command == s_cmd_serial &&
+        stamp->version == version)
+        return;
+    if (rec_uniform(0, slot, data, bytes))
+        *stamp = (VshStamp){data, s_cmd_serial, version};
 }
 
 static void rec_samplers(const SDL_GPUTextureSamplerBinding *b, uint32_t n)
@@ -1483,6 +1509,10 @@ int nv2a_d3d_init(void)
     }
     display_config(1);
     pipe_list_load();
+    if ((e = getenv("RECOMP_VSH_CACHE_REFERENCE")) != NULL)
+        s_vsh_cache_reference = strcmp(e, "1") == 0;
+    if ((e = getenv("RECOMP_TEXTURE_CACHE_REFERENCE")) != NULL)
+        s_texture_cache_reference = strcmp(e, "1") == 0;
     if ((e = getenv("RECOMP_WORLD_TRILINEAR")) != NULL)
         s_world_trilinear = strcmp(e, "0") != 0;
     if ((e = getenv("RECOMP_ANISO")) != NULL) s_aniso = (uint32_t)atoi(e);
@@ -1738,8 +1768,8 @@ static void surface_sync_impl(Surface *s, int force)
         }
         if (y0 == 0xFFFFFFFFu) { s->synced_frame = s_epoch; return; }
         if (getenv("RECOMP_D3D_TRACE"))
-            fprintf(stderr, "[SDLGPU] CPU wrote surface %08X (frame %u) %u,%u-%u,%u\n",
-                    s->phys, s_frame, x0, y0, x1, y1);
+            fprintf(stderr, "[SDLGPU] CPU wrote surface %08X (frame %u) %u,%u-%u,%u of %ux%u pitch %u bpp %u fmt %08X clear %d\n",
+                    s->phys, s_frame, x0, y0, x1, y1, s->w, s->h, s->pitch, s->bpp, s->color_fmt, s->clear);
     }
     px = scratch_pixels(count);
     if (!px) return;
@@ -1969,9 +1999,11 @@ static int bind_targets(const NvD3DState *st, int want_depth, Surface **out,
 
 typedef struct TexEntry {
     uint32_t phys, format, pitch, w, h, palette, palette_len, used;
-    uint64_t hash, pal_hash;
-    uint32_t checked_epoch;
-    size_t bytes;
+    uint64_t hash, pal_hash, probe;
+    uint32_t checked_frame, steady;    /* frame of the last full hash; full hashes in a row that found no change */
+    uint32_t checked_epoch, color, cube, requested_levels;
+    int guest_levels;
+    size_t bytes, guest_span;
     SDL_GPUTexture *tex;
     struct TexEntry *next;
 } TexEntry;
@@ -2026,6 +2058,28 @@ static SDL_GPUTextureFormat texture_host_format(const NvD3DTexture *t, const Tex
     return support[cube][index] ? formats[index] : SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM;
 }
 
+/* A title kicks the push buffer many times a frame, and every kick may follow a CPU write to a texture.
+ * Hashing the whole of each bound texture after each one was the renderer's largest single cost. A texture
+ * that has stayed the same for several frames is hashed once a frame; later kicks of that frame compare
+ * 8 bytes in every 256. Memory given to another picture fails that at once. What can pass it is a write
+ * of a few bytes to a so far constant texture, seen by the next frame's full hash instead.
+ * ponytail: sampling. Write-watched guest RAM would be exact and cheaper, but the memory layout maps views. */
+#define TEX_STEADY_FRAMES 8
+#define TEX_PROBE_MIN 4096u
+
+static uint64_t texture_probe(const uint8_t *p, size_t n)
+{
+    uint64_t h = 0x9E3779B97F4A7C15ull ^ n, v;
+    size_t i;
+    for (i = 0; i + 8 <= n; i += 256) {
+        memcpy(&v, p + i, 8);
+        h = (h ^ v) * 0x100000001B3ull;
+        h ^= h >> 31;
+    }
+    memcpy(&v, p + n - 8, 8);
+    return (h ^ v) * 0x100000001B3ull;
+}
+
 static SDL_GPUTexture *texture_get_impl(const NvD3DTexture *t, int *guest_levels)
 {
     TexLayout L;
@@ -2038,6 +2092,21 @@ static SDL_GPUTexture *texture_get_impl(const NvD3DTexture *t, int *guest_levels
     int hl, is_new, native;
 
     if (guest_levels) *guest_levels = 1;
+    for (e = *head; e; e = e->next)
+        if (e->phys == p && e->format == t->format && e->pitch == t->pitch &&
+            e->w == t->width && e->h == t->height && e->palette == pal_p &&
+            e->palette_len == t->palette_len && e->color == t->color &&
+            e->cube == t->cube && e->requested_levels == t->levels)
+            break;
+    /* A successful upload already validated this layout. Check the actual
+     * address too, since two guest addresses can share a physical cache key.
+     * The first use in every new epoch still checks the complete contents. */
+    if (!s_texture_cache_reference && e && e->checked_epoch == s_epoch &&
+        guest_ok(t->addr, e->guest_span)) {
+        if (guest_levels) *guest_levels = e->guest_levels;
+        e->used = s_frame;
+        return e->tex;
+    }
     if (!tex_layout(t, &L)) return NULL;
     if (guest_levels) *guest_levels = L.levels;
     if (!guest_ok(t->addr, L.total)) {
@@ -2048,21 +2117,29 @@ static SDL_GPUTexture *texture_get_impl(const NvD3DTexture *t, int *guest_levels
         texture_refused(t, pal_p ? "palette_outside_ram" : "palette_missing", t->palette_len * 4);
         return NULL;
     }
-    for (e = *head; e; e = e->next)
-        if (e->phys == p && e->format == t->format && e->pitch == t->pitch &&
-            e->w == t->width && e->h == t->height && e->palette == pal_p &&
-            e->palette_len == t->palette_len)
-            break;
     if (e && e->checked_epoch == s_epoch) {
         e->used = s_frame;
         return e->tex;
     }
+    if (!s_texture_cache_reference && e && e->steady >= TEX_STEADY_FRAMES && e->checked_frame == s_frame &&
+        t->color != 0x0B && L.total >= TEX_PROBE_MIN) {
+        s_prof_probed++;
+        if (texture_probe(guest(t->addr), L.total) == e->probe) {
+            e->checked_epoch = s_epoch;
+            e->used = s_frame;
+            return e->tex;
+        }
+    }
     h = hash_mem(guest(t->addr), L.total);
+    s_prof_hashed += L.total;
     if (t->color == 0x0B && pal_p && guest_ok(pal_p, t->palette_len * 4)) {
         pal = (uint32_t *)guest(pal_p);
         ph = hash_mem((const uint8_t *)pal, t->palette_len * 4);
     }
     if (e && e->hash == h && e->pal_hash == ph) {
+        if (e->checked_frame != s_frame && ++e->steady == TEX_STEADY_FRAMES && L.total >= TEX_PROBE_MIN)
+            e->probe = texture_probe(guest(t->addr), L.total);
+        e->checked_frame = s_frame;
         e->checked_epoch = s_epoch;
         e->used = s_frame;
         return e->tex;
@@ -2088,6 +2165,9 @@ static SDL_GPUTexture *texture_get_impl(const NvD3DTexture *t, int *guest_levels
         e->phys = p; e->format = t->format; e->pitch = t->pitch;
         e->w = t->width; e->h = t->height; e->palette = pal_p;
         e->palette_len = t->palette_len;
+        e->color = t->color; e->cube = t->cube;
+        e->requested_levels = t->levels;
+        e->guest_levels = L.levels; e->guest_span = L.total;
         {
             uint32_t w = t->width, ht = t->height;
             int lv;
@@ -2126,6 +2206,8 @@ static SDL_GPUTexture *texture_get_impl(const NvD3DTexture *t, int *guest_levels
     }
     e->hash = h;
     e->pal_hash = ph;
+    e->steady = 0;
+    e->checked_frame = s_frame;
     e->checked_epoch = s_epoch;
     e->used = s_frame;
     if (is_new) {
@@ -2149,20 +2231,29 @@ static SDL_GPUTexture *texture_get_with_levels(const NvD3DTexture *t, int *guest
 /* ------------------------------------------------------------------- draw */
 
 /* Scratch copy for render-to-texture reads of the target being drawn. */
-static SDL_GPUTexture *s_feedback_tex;
-static uint32_t s_feedback_w, s_feedback_h;
+static struct { SDL_GPUTexture *tex; uint32_t w, h, used; } s_feedback[4];
 
 static SDL_GPUTexture *feedback_copy(Surface *s)
 {
-    if (!s_feedback_tex || s_feedback_w != s->iw || s_feedback_h != s->ih) {
-        release_texture(&s_feedback_tex);
-        s_feedback_tex = make_texture(s->iw, s->ih, 1, 0, SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM,
-                                      SDL_GPU_TEXTUREUSAGE_SAMPLER);
-        if (!s_feedback_tex) return NULL;
-        s_feedback_w = s->iw; s_feedback_h = s->ih;
+    /* One per size: passes over targets of different sizes alternate within a frame, and a
+     * single copy was destroyed and made again at each change. */
+    int i, slot = 0;
+    for (i = 0; i < 4; i++) {
+        if (s_feedback[i].tex && s_feedback[i].w == s->iw && s_feedback[i].h == s->ih) break;
+        if (s_feedback[i].used < s_feedback[slot].used) slot = i;
     }
-    copy_texture(s_feedback_tex, 0, s->tex, 0, s->iw, s->ih);
-    return s_feedback_tex;
+    if (i < 4) {
+        slot = i;
+    } else {
+        release_texture(&s_feedback[slot].tex);
+        s_feedback[slot].tex = make_texture(s->iw, s->ih, 1, 0, SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM,
+                                            SDL_GPU_TEXTUREUSAGE_SAMPLER);
+        if (!s_feedback[slot].tex) return NULL;
+        s_feedback[slot].w = s->iw; s_feedback[slot].h = s->ih;
+    }
+    s_feedback[slot].used = s_epoch;
+    copy_texture(s_feedback[slot].tex, 0, s->tex, 0, s->iw, s->ih);
+    return s_feedback[slot].tex;
 }
 
 static int wclip_scissored(const NvD3DState *st)
@@ -3008,7 +3099,7 @@ void nv2a_d3d_draw_ub(const NvD3DState *st, int topology, const NvD3DAttrib attr
 
     uc.info[1] = program ? 1u : 0u;
     {
-        uint32_t start = 0, pver, cver;
+        uint32_t start = 0, pver = 0, cver = 0;
         const uint32_t (*prog)[4] = nv2a_vsh_program(&start, &pver);
         const float (*consts)[4] = nv2a_vsh_constants(&cver);
         if (program) {
@@ -3017,8 +3108,8 @@ void nv2a_d3d_draw_ub(const NvD3DState *st, int topology, const NvD3DAttrib attr
         }
         /* Every slot the vertex shader declares gets data at least once per
          * command buffer; equal data is not pushed again (rec_uniform). */
-        rec_uniform(0, 2, prog ? (const void *)prog : (const void *)zero_prog, NV_VSH_SLOTS * 16);
-        rec_uniform(0, 3, consts ? (const void *)consts : (const void *)zero_consts, 192 * 16);
+        rec_vsh_uniform(2, prog ? (const void *)prog : (const void *)zero_prog, NV_VSH_SLOTS * 16, pver);
+        rec_vsh_uniform(3, consts ? (const void *)consts : (const void *)zero_consts, 192 * 16, cver);
         rec_uniform(0, 1, s_zero_block, sizeof s_zero_block);
     }
     uc.map[0] = 2.0f / (float)gw;

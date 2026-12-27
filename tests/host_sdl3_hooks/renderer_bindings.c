@@ -309,6 +309,79 @@ static void test_ps_bindings(void)
     puts("PASS: textured draws bind the texture, sampler and dummy slots exactly across clear, Y16, blit and composite, and after sampler table churn");
 }
 
+static void test_renderer_caches(void)
+{
+    NvD3DTexture texture = {0};
+    SDL_GPUTexture *view;
+    uint32_t pixels[16], data[4] = {0};
+    int levels;
+    size_t ops;
+    texture.addr = 0x30000;
+    texture.width = texture.height = 4;
+    texture.color = 0x06;
+    texture.levels = 1;
+    for (size_t i = 0; i < 16; ++i)
+        ((uint32_t *)guest(texture.addr))[i] = 0xFF112233;
+    view = texture_get_with_levels(&texture, &levels);
+    CHECK(view && levels == 1);
+    CHECK(texture_get_with_levels(&texture, &levels) == view && levels == 1);
+
+    texture.levels = 2;
+    CHECK(texture_get_with_levels(&texture, &levels) != view && levels == 2);
+    texture.levels = 1;
+    for (size_t i = 0; i < 16; ++i)
+        ((uint32_t *)guest(texture.addr))[i] = 0xFF334455;
+    nv2a_d3d_kick();
+    CHECK(texture_get_with_levels(&texture, &levels) == view);
+    gpu_download(view, 4, 4, pixels);
+    CHECK(pixels[0] == 0xFF334455);
+
+    ops = s_b.nops;
+    rec_vsh_uniform(3, data, sizeof data, 1);
+    CHECK(s_b.nops == ops + 1);
+    rec_vsh_uniform(3, data, sizeof data, 1);
+    CHECK(s_b.nops == ops + 1);
+    data[0] = 42;
+    rec_vsh_uniform(3, data, sizeof data, 2);
+    CHECK(s_b.nops == ops + 2);
+    s_cmd_serial++;
+    rec_vsh_uniform(3, data, sizeof data, 2);
+    CHECK(s_b.nops == ops + 3);
+    puts("PASS: texture identity, kick-time content changes and vertex uniform revisions");
+}
+
+static void test_texture_probe(void)
+{
+    NvD3DTexture t = {0};
+    SDL_GPUTexture *view;
+    uint32_t *mem = (uint32_t *)guest(0x40000), pixels[64 * 64];
+    int levels, i;
+    t.addr = 0x40000; t.width = t.height = 64; t.color = 0x06; t.levels = 1;
+    for (i = 0; i < 64 * 64; i++) mem[i] = 0xFF101010;
+    view = texture_get_with_levels(&t, &levels);
+    for (i = 0; i <= TEX_STEADY_FRAMES; i++) {
+        s_frame++; nv2a_d3d_kick();
+        CHECK(texture_get_with_levels(&t, &levels) == view);
+    }
+    /* Another picture in the same frame: seen at the next kick. */
+    for (i = 0; i < 64 * 64; i++) mem[i] = 0xFF505050;
+    nv2a_d3d_kick();
+    CHECK(texture_get_with_levels(&t, &levels) == view);
+    gpu_download(view, 64, 64, pixels);
+    CHECK(pixels[5] == 0xFF505050);
+    /* One pixel between the samples: seen by the next frame at the latest. */
+    for (i = 0; i <= TEX_STEADY_FRAMES; i++) {
+        s_frame++; nv2a_d3d_kick();
+        texture_get_with_levels(&t, &levels);
+    }
+    mem[5] = 0xFFABCDEF;
+    s_frame++; nv2a_d3d_kick();
+    texture_get_with_levels(&t, &levels);
+    gpu_download(view, 64, 64, pixels);
+    CHECK(pixels[3] == 0xFFABCDEF);     /* word 5 of a swizzled picture is x 3, y 0 */
+    puts("PASS: steady textures are probed between kicks and hashed whole every frame");
+}
+
 static void test_surface_chain(void)
 {
     const uint32_t source[] = {0xFF000000, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF};
@@ -527,6 +600,8 @@ int main(int argc, char **argv)
     else if (!strcmp(argv[1], "host_draw")) test_host_draw();
     else if (!strcmp(argv[1], "failures")) test_failures();
     else if (!strcmp(argv[1], "ps_bindings")) test_ps_bindings();
+    else if (!strcmp(argv[1], "renderer_caches")) test_renderer_caches();
+    else if (!strcmp(argv[1], "texture_probe")) test_texture_probe();
     else if (!strcmp(argv[1], "surface_chain")) test_surface_chain();
     else if (!strcmp(argv[1], "ps_reset")) test_ps_reset();
     else if (!strcmp(argv[1], "overlay_upload")) test_overlay_upload();

@@ -13,6 +13,7 @@ int mm3_render_force_depth(const NvD3DState *st, uint32_t width, uint32_t height
 {
     static int noted;
     static unsigned traced;
+    static int trace = -1;                       /* read once: getenv per draw was 6% of the renderer thread */
     uint32_t address, reject = 0;
     unsigned n;
     /* tex_used describes only the fixed-function fallback in the pushbuffer
@@ -35,7 +36,8 @@ int mm3_render_force_depth(const NvD3DState *st, uint32_t width, uint32_t height
             ((t->filter >> 24) & 15u) != 2u)
             reject |= 8u;
     }
-    if (traced < 4 && getenv("RECOMP_FLARE_TRACE") &&
+    if (trace < 0) trace = getenv("RECOMP_FLARE_TRACE") != NULL;
+    if (trace && traced < 4 &&
         gpu_address(st->tex[1].addr) == address && gpu_address(st->tex[2].addr) == address) {
         fprintf(stderr, "[MM3_RENDER] lamp pass reject=%X clip=%ux%u mask=%ux%u depth=%u write=%u zeta=%08X wbuffer=%u tex_used=%X filter=%08X/%08X/%08X address=%08X/%08X/%08X\n",
                 reject, st->clip_w, st->clip_h, width, height,
