@@ -166,6 +166,12 @@ def cases():
     return [
         ("easter-egg-default", {}, None,
          {"MM3_MOD_AUTO_EASTER_EGG": "0", "MM3_EASTER_EGG_EFFECT": "6"}, [], False),
+        ("easter-egg-cartoon", {}, "MM3_MOD_AUTO_EASTER_EGG=1\nMM3_EASTER_EGG_EFFECT=7\n",
+         {"MM3_MOD_AUTO_EASTER_EGG": "1", "MM3_EASTER_EGG_EFFECT": "7"}, [], False),
+        ("picture-default", {}, None,
+         {"RECOMP_SHARPEN": "0", "RECOMP_BRIGHTNESS": "100", "RECOMP_SATURATION": "100"}, [], False),
+        ("picture-saved", {}, "RECOMP_SHARPEN=50\nRECOMP_BRIGHTNESS=115\nRECOMP_SATURATION=130\n",
+         {"RECOMP_SHARPEN": "50", "RECOMP_BRIGHTNESS": "115", "RECOMP_SATURATION": "130", "MM3_FACADE_FLOORS": "2"}, [], False),
         ("easter-egg-sketch", {}, "MM3_MOD_AUTO_EASTER_EGG=1\nMM3_EASTER_EGG_EFFECT=8\n",
          {"MM3_MOD_AUTO_EASTER_EGG": "1", "MM3_EASTER_EGG_EFFECT": "8"}, [], False),
         ("unlock-defaults", {}, None,

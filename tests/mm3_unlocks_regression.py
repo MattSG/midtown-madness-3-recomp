@@ -29,7 +29,7 @@ def main():
         subprocess.run(cc.compile_command([ROOT / "tests/mm3_unlocks_contract.c"], exe,
                                          includes=[folder], std="c11", warnings="high", werror=True),
                        check=True, cwd=folder)
-        for mode in ("6", "8", "invalid"):
+        for mode in ("6", "7", "8", "invalid", "78"):
             subprocess.run([str(exe)], env=os.environ | {"MM3_EASTER_EGG_EFFECT": mode}, check=True)
         if os.name == "nt":
             car = folder / "car"

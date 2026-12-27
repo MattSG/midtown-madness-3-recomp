@@ -107,7 +107,7 @@ Visual and gameplay fixes are on by default; cheats and developer features are o
 | Rental mission / Old-film fixes | Fix original game bugs |
 | Unlock cars, paints, races | Cheats, separately or together (off) |
 | Time limits, Opponents' difficulty, Car damage | Tune difficulty (off) |
-| Auto-activate Easter egg | Keep the old-film or sketch effect on (off) |
+| Auto-activate Easter egg | Keep the old-film, cartoon or sketch effect on in Cruise (off) |
 | Hold the race | F2 freezes the race (off; not in System Link) |
 
 [src/mods/mods.c](src/mods/mods.c) lists every switch.

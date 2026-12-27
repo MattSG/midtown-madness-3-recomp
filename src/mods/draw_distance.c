@@ -132,6 +132,19 @@ void sub_001630A7(void)
     }
 }
 
+/* renderFacadeSetMaxFloors (Lua): near buildings model their lowest floors and
+ * draw the rest flat. The game's settings script asks for two at each start.
+ * Four is the most sub_001681FB's 0x400 facade pieces hold for its widest
+ * building, 0x100 pieces a floor. */
+extern void sub_0020FB2E_original(void);
+void sub_0020FB2E(void)
+{
+    const char *floors = getenv("MM3_FACADE_FLOORS");
+    sub_0020FB2E_original();
+    if (floors && (*floors == '3' || *floors == '4') && !floors[1])
+        MEM32(0x003A8C3Cu) = (uint32_t)(*floors - '0');
+}
+
 extern void sub_001661D0_original(void);
 void sub_001661D0(void)
 {

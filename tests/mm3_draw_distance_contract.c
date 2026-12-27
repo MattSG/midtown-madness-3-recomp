@@ -14,7 +14,7 @@ static const uint32_t device=0x10000, camera=0x20000, object=0x30000, buffer=0x4
 int mm3_mod_on(int mod) { (void)mod; return enabled; }
 #define UNUSED(name) void name(void) {}
 UNUSED(sub_000E2D5B_original) UNUSED(sub_000D9E2E_original)
-UNUSED(sub_000FE71E_original) UNUSED(sub_001630A7_original)
+UNUSED(sub_000FE71E_original) UNUSED(sub_001630A7_original) UNUSED(sub_0020FB2E_original)
 UNUSED(sub_001661D0_original) UNUSED(sub_0022F298_original)
 UNUSED(sub_000F4AC3_original) UNUSED(sub_002256C7_original)
 UNUSED(sub_000F8750_original)
