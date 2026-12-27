@@ -271,6 +271,8 @@ foreach(check teleport dev_tools draw_distance)
 endforeach()
 
 
+target_include_directories(mm3_draw_distance_contract PRIVATE ${XBOXRECOMP_DIR}/src/nv2a)
+
 # GNU linkers only: route recomp_trace_esp through src/recomp_trace_probe.c
 # (an opt-in RECOMP_TRACE_EFD85 diagnostic).
 if(NOT MSVC)
