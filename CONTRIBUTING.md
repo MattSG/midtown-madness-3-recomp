@@ -42,8 +42,8 @@ These restrictions also apply to issue and PR attachments and build artifacts.
 
 Submit only material you created or have permission to contribute under the
 applicable licence. Original project contributions use
-[GPL-3.0-only](LICENSE); third-party components retain their own licences and
-notices. Identify any third-party code you introduce and its source and licence.
+[GPL-3.0-only](LICENSE) with the [additional terms](ADDITIONAL-TERMS.md);
+third-party components retain their own licences and notices. Identify any third-party code you introduce and its source and licence.
 
 The runtime in `tools/xboxrecomp` is our
 [MattSG/xboxrecomp fork](https://github.com/MattSG/xboxrecomp): the latest

@@ -143,7 +143,9 @@ unsigned. See the full [code signing policy](docs/CODE_SIGNING.md) for roles and
 
 Unofficial and unaffiliated with Microsoft, Xbox or DICE. Don't upload game files,
 disc images, generated game code, DLC, BIOS files, keys or saves. Project code is
-[GPL-3.0-only](LICENSE) (earlier revisions MIT); third-party code keeps its own
-licence, see [THIRD_PARTY.md](THIRD_PARTY.md), including work from
+[GPL-3.0-only](LICENSE) with [additional terms](ADDITIONAL-TERMS.md): a copy or fork
+must credit this project where readers see it, say what it changed and share its source.
+Please send improvements back as pull requests. Third-party code keeps its own licence,
+see [THIRD_PARTY.md](THIRD_PARTY.md), including work from
 [lakshya16157's PC Native fork](https://github.com/lakshya16157/midtown-madness-3-PC-Native).
 Midtown Madness 3 belongs to its rights holders.
