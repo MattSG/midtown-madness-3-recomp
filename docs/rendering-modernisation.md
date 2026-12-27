@@ -16,13 +16,49 @@ D3D12 uses DXIL for game-specific postprocessing.
 | Frustum culling, draw merging and instancing | Potentially more headroom in dense scenes | High for arbitrary guest commands. Reordering can alter blending, visibility queries, RTT feedback and callbacks. A title-side object or scene boundary is the safer place to investigate. |
 | Temporal AA and expanded intermediate targets | Better edge stability or sharper effects | Moderate to high. Guest alpha-tested draws, W depth, reflections and HUD composition constrain sample and history changes. Larger targets also increase sampling and copy costs. |
 
-The initial Montmartre profile measured roughly 13 ms in the inclusive draw
-stage, about 4 ms in texture setup and about 21–22 ms in the inclusive executor
-per guest flip. These timers overlap. The scene submitted roughly 2,300 draws
-per flip. The texture work includes validation and uploads, so a layout shortcut
-can improve only a portion of that stage. The renderer already batches recorded
-commands, skips equal uniform blocks, persists pipeline recipes and keeps native
-BC textures where supported.
+## What the profiler found
+
+The title runs its simulation and picture at 30 Hz, so a title frame has 33.3 ms.
+At Montmartre it submits about 2,300 draws in roughly 50 pushbuffer kicks per
+frame, and the renderer thread needed about 21 ms of those 33.3 ms. No single
+stage dominated, but most of the avoidable time had one cause: work whose
+result could only change once per frame was repeated on every kick or draw.
+
+| Cause | Change |
+| --- | --- |
+| Every bound texture was hashed in full again on each kick | A texture unchanged for 8 frames is hashed in full once per frame and sampled (8 bytes in every 256) at later kicks |
+| The vertex program was compared byte by byte for each draw | Revision stamps, bumped only when a word changes |
+| Every render target was compared with guest memory on each kick | A target unchanged for 60 frames is compared in full once per frame and sampled at later kicks |
+| Method runs were decoded one word at a time | Bulk segment walk in the toolkit |
+| Anti-aliased targets were multiplied by the sample count twice (640x480 became 1280x960) | The clip is already in samples, so it is used as is |
+| Frame interpolation searched for the kept texture for every sampler | A 4,096-entry lookup |
+
+Sampling has a known limit: a partial CPU write that misses every sampled byte
+of a steady texture or target is picked up on the next frame's full check, not
+the next kick. `RECOMP_TEXTURE_CACHE_REFERENCE=1` and
+`RECOMP_VSH_CACHE_REFERENCE=1` restore the full checks for comparison.
+
+## Measurements
+
+Ryzen 7 9800X3D, RTX 5080, Quality profile, 2x render scale, hidden window.
+Renderer-thread time per title frame, before and after the changes above:
+
+| Scene | Draws | Direct3D 12 | Vulkan |
+| --- | --- | --- | --- |
+| Montmartre, day | 2,320 | 21.0 to 10.5 ms | 21.2 to 10.9 ms |
+| Montmartre, night | 2,200 | 18.9 to 10.4 ms | 17.7 to 10.8 ms (mean of two runs) |
+| Menus | 111 | 1.84 to 1.33 ms | 1.64 to 1.31 ms (mean of two runs) |
+| Montmartre, day, frame interpolation on | 2,320 | 25.2 to 13.4 ms | not measured |
+
+Values without a note are single runs. Vulkan GPU time was 10.15 before and
+9.01 ms after by day, and 6.30 before and 6.53 ms after at night, one run each:
+no GPU gain should be read into that. With interpolation on, the in-between
+images shown at Montmartre rose from none to 17-31 per second. The worst single
+frame, about 3 s, is the city load and did not change.
+
+The title frame rate is 30 before and after: these scenes already met it on the
+test machine. The saving is headroom, for slower CPUs and for frame
+interpolation, which uses the time left over.
 
 The benchmark driver records the actual executable, save and render settings,
 and takes separate menu, moving, dense-view and night samples. PresentMon
