@@ -30,7 +30,7 @@ float contact_pair(int2 p, int2 d, int2 limit, float centre, uint sample) {
   float a = (centre - fog_depth(clamp(p + d, int2(0,0), limit), sample)) * band.z;
   float b = (centre - fog_depth(clamp(p - d, int2(0,0), limit), sample)) * band.z;
   float discontinuity = max(abs(a), abs(b));
-  return smoothstep(.12, .7, a + b) * (1.0 - smoothstep(1.5, 3.0, discontinuity));
+  return smoothstep(.12, .7, a + b) * (1.0 - smoothstep(.7, 1.5, discontinuity));
 }
 
 #if FOG_MSAA
