@@ -34,7 +34,7 @@ void sub_00235F5B(void)
         MEM32(0x407C20) == 0 && xbox_GuestMapped(g_esp, 8) && MEM32(g_esp + 4) &&
         xbox_GuestMapped(filter, 0x20)) {
         const char *choice = getenv("MM3_EASTER_EGG_EFFECT");
-        uint32_t mode = choice && !strcmp(choice, "8") ? 8u : 6u;
+        uint32_t mode = choice && (*choice == '7' || *choice == '8') && !choice[1] ? (uint32_t)(*choice - '0') : 6u;
         if (MEM32(filter + 8) != mode && g_esp >= 0x10200u &&
             xbox_GuestMapped(g_esp - 0x110u, 0x110u)) {
             xbox_guest_state state;
@@ -43,7 +43,7 @@ void sub_00235F5B(void)
             g_esp -= 0x100u; g_esi = filter; g_eax = mode;
             PUSH32(g_esp, 0); sub_00235D84();
             xbox_guest_state_restore(&state, state.eax);
-            fprintf(stderr, "[MM3_EASTER_EGG] %s activated\n", mode == 6 ? "old film" : "sketch");
+            fprintf(stderr, "[MM3_EASTER_EGG] %s activated\n", mode == 6 ? "old film" : mode == 7 ? "cartoon" : "sketch");
             /* The landmark trigger sets this tint after the mode setter. */
             MEM32(filter + 0xC) = 0xFF000000u | ((uint32_t)MEM8(color) << 16) |
                 ((uint32_t)MEM8(color + 1) << 8) | MEM8(color + 2);

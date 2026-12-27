@@ -31,6 +31,7 @@ void sub_000F4AC3_original(void) {}
 void sub_002256C7_original(void) {}
 void sub_00248518_original(void) {}
 void sub_00344770(void) { g_esp += 12; }   /* the pushbuffer rollover: ret 8 pops the three words the hook pushes (return slot + 2 args); the ring-full case below reaches it */
+void sub_0020FB2E_original(void) { MEM32(0x3A8C3C) = 2; }
 void sub_001630A7_original(void) {
     g_eax = 0x150000u;
     MEM32(g_eax + 0x1ED0) = 0x3000;
@@ -179,6 +180,10 @@ int main(int argc, char **argv)
     /* Never overwrite the native ring's end when no packet fits. */
     MEM32(0x5000) = 0x6100; g_esp = stack; sub_000F8DCE();
     assert(MEM32(0x5000) == 0x6100 && g_esp == stack+16);
+    /* The building detail option outlives the settings script's own two floors. */
+    sub_0020FB2E(); assert(MEM32(0x3A8C3C) == 2);
+    SET_ENV("MM3_FACADE_FLOORS", "4"); sub_0020FB2E(); assert(MEM32(0x3A8C3C) == 4);
+    SET_ENV("MM3_FACADE_FLOORS", "5"); sub_0020FB2E(); assert(MEM32(0x3A8C3C) == 2);
     printf("facade fade contract passed (scale %.0f)\n", scale);
     return 0;
 }

@@ -3,7 +3,7 @@
 
 const Mm3Mod mm3_mods[MM3_MOD_COUNT] = {
     [MM3_MOD_AUTO_EASTER_EGG] = {"auto_easter_egg", "MM3_MOD_AUTO_EASTER_EGG", "Auto-activate Easter egg",
-        "Keep the selected original film or sketch effect active during single-player gameplay, without visiting its landmark. Choose the effect below.", 0},
+        "Keep one of the game's own film, cartoon or sketch effects on in single-player Cruise, without visiting its landmark. The game has them in Cruise only. Choose the effect below.", 0},
     [MM3_MOD_UNLOCK_ALL] = {"unlock_all", "MM3_UNLOCK_ALL", "Unlock all installed content",
         "Enable all three unlock cheats below for this run. Does not mark races completed or collect paint cans in your profile.", 0},
     [MM3_MOD_UNLOCK_CARS] = {"unlock_cars", "MM3_UNLOCK_ALL_CARS", "Unlock all cars",

@@ -230,8 +230,16 @@ Rml::Vector<Option> g_options = {
      {{"1", "Xbox"}, {"2", "2x"}, {"3", "3x"}, {"4", "4x"}}},
     {"", "View distance", "How far the city is drawn.", "RECOMP_VIEW_DISTANCE", "2", "",
      {{"1", "Xbox"}, {"2", "2x"}, {"3", "3x"}, {"4", "4x"}}},
+    {"", "Building detail", "Floors of near buildings with modelled windows and balconies; those above are flat.",
+     "MM3_FACADE_FLOORS", "2", "", {{"2", "2 floors (Xbox)"}, {"3", "3 floors"}, {"4", "4 floors"}}},
     {"", "Field of view", "How wide the race camera sees.", "MM3_FOV", "", "",
      {{"", "Xbox"}, {"110", "+10%"}, {"120", "+20%"}, {"130", "+30%"}}},
+    {"", "Sharpening", "Crisper edges and textures in the final picture.", "RECOMP_SHARPEN", "0", "",
+     {{"0", "Off"}, {"25", "Light"}, {"50", "Medium"}, {"100", "Strong"}}},
+    {"", "Brightness", "Of the whole picture; black and white stay as they are.", "RECOMP_BRIGHTNESS", "100", "",
+     {{"70", "70%"}, {"85", "85%"}, {"100", "100% (Xbox)"}, {"115", "115%"}, {"130", "130%"}, {"150", "150%"}}},
+    {"", "Colour", "How strong the colours are.", "RECOMP_SATURATION", "100", "",
+     {{"0", "Black and white"}, {"75", "75%"}, {"100", "100% (Xbox)"}, {"115", "115%"}, {"130", "130%"}, {"150", "150%"}}},
     {"Audio", "Sound processor", "The Xbox's audio DSP, run as on the console: reverb, 3D sound and the game's "
      "own mix. Heavy on the CPU: if sound stutters, turn it off to hear the voices mixed directly, without those effects.",
      "RECOMP_APU_DSP", "1", "", {{"1", "On (accurate, CPU heavy)"}, {"0", "Off (faster, no effects)"}}},
@@ -758,7 +766,7 @@ void add_mod_options()
             } else if (i == MM3_MOD_AUTO_EASTER_EGG)
                 add_mod_setting(i, "Easter egg effect",
                     "The original game supports one effect at a time; film also speeds up gameplay.",
-                    "MM3_EASTER_EGG_EFFECT", "6", {{"6", "Old film + faster gameplay"}, {"8", "Sketched graphics"}});
+                    "MM3_EASTER_EGG_EFFECT", "6", {{"6", "Old film + faster gameplay"}, {"7", "Cartoon"}, {"8", "Sketched graphics"}});
         }
     /* A mod added to mods.c but not to a group above still gets its switch. */
     const char *other = "Other";

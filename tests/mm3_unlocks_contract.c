@@ -88,12 +88,12 @@ int main(void)
     memory[0x3859FE]=255; memory[0x3859FF]=255; memory[0x385A00]=200;
     for (mode=0; mode<2; ++mode) {
         const char *choice=getenv("MM3_EASTER_EGG_EFFECT");
-        uint32_t wanted=choice && !strcmp(choice,"8")?8:6;
+        uint32_t wanted=choice && !strcmp(choice,"8")?8:choice && !strcmp(choice,"7")?7:6;
         auto_on=(int)mode; MEM32(0x30008)=0;
         g_ecx=0x30000; g_eax=123; g_esi=55; g_esp=0x28000; MEM32(g_esp+4)=1;
         sub_00235F5B(); assert(g_esp==0x28010);
         assert(MEM32(0x30008)==(mode?wanted:0));
-        if (mode) assert(MEM32(0x3000C)==0xFFFFFFC8u);
+        if (mode) assert(MEM32(0x3000C)==(wanted==7?0xFFFFFFFFu:0xFFFFFFC8u));
         assert(mm3_old_film_active()==(mode && wanted==6));
     }
     assert(effect_calls==1);
@@ -101,6 +101,6 @@ int main(void)
     g_ecx=0x30000; g_eax=123; g_esi=55; g_esp=0x28000;
     sub_00235F5B(); assert(effect_calls==1 && MEM32(0x30008)==0);
     puts("Unlocks: independent/master toggles, native counts, collection state, career profile and ABI passed");
-    puts("Easter eggs: off/film/sketch, native tint, CPU state and multiplayer guard passed");
+    puts("Easter eggs: off/film/cartoon/sketch, native tint, CPU state and multiplayer guard passed");
     return 0;
 }

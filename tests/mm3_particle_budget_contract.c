@@ -29,6 +29,7 @@ void sub_0022F298_original(void) {}
 void sub_001661D0_original(void) {}
 void sub_000F4AC3_original(void) {}
 void sub_001630A7_original(void) {}
+void sub_0020FB2E_original(void) {}
 int mm3_mod_on(int mod) { (void)mod; return 1; }
 void sub_002256C7_original(void)
 {
