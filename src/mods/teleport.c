@@ -1,6 +1,7 @@
 #define _CRT_SECURE_NO_WARNINGS
 #if defined(_WIN32)
 #include <windows.h>
+#include <tlhelp32.h>
 #include "xbox_memory_layout.h"
 #else
 #include "platform/xbox_winnt.h"
@@ -220,7 +221,58 @@ static void sample_car(uint32_t player)
  * as ntdll). Debug use only, behind MM3_DEBUG_TELEPORT: a suspended thread holding a lock stalls. */
 #if defined(_WIN32)   /* thread suspend, GetThreadContext and RtlVirtualUnwind: Windows only */
 static HANDLE s_prof_thread;
-static struct { int seconds; char path[200]; } s_prof_job;
+static struct { int seconds, render; char path[200]; } s_prof_job;
+
+/* "profile-render" samples the busiest thread that is not the game thread: the push-buffer
+ * executor whenever a scene is being drawn. */
+static HANDLE prof_busiest_thread(void)
+{
+    enum { MAXT = 256 };
+    static struct { HANDLE h; ULONGLONG t; } th[MAXT];
+    unsigned n = 0, i, best = 0;
+    ULONGLONG most = 0;
+    DWORD game = GetThreadId(s_prof_thread), self = GetCurrentThreadId();
+    THREADENTRY32 te = {sizeof te};
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0), found = NULL;
+    FILETIME a, b, k, u;
+    if (snap == INVALID_HANDLE_VALUE) return NULL;
+    if (Thread32First(snap, &te)) do {
+        if (te.th32OwnerProcessID != GetCurrentProcessId() || te.th32ThreadID == game ||
+            te.th32ThreadID == self || n == MAXT) continue;
+        th[n].h = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_INFORMATION, FALSE, te.th32ThreadID);
+        if (!th[n].h) continue;
+        GetThreadTimes(th[n].h, &a, &b, &k, &u);
+        th[n++].t = ((ULONGLONG)(k.dwHighDateTime + u.dwHighDateTime) << 32) + k.dwLowDateTime + u.dwLowDateTime;
+    } while (Thread32Next(snap, &te));
+    CloseHandle(snap);
+    Sleep(500);
+    for (i = 0; i < n; ++i) {
+        ULONGLONG used;
+        GetThreadTimes(th[i].h, &a, &b, &k, &u);
+        used = ((ULONGLONG)(k.dwHighDateTime + u.dwHighDateTime) << 32) + k.dwLowDateTime + u.dwLowDateTime - th[i].t;
+        if (used > most) { most = used; best = i; }
+    }
+    for (i = 0; i < n; ++i)
+        if (most && i == best) found = th[i].h;
+        else CloseHandle(th[i].h);
+    return found;
+}
+
+/* Executable frames of a suspended thread, innermost first. */
+static unsigned prof_stack(CONTEXT c, unsigned long long base, unsigned long long size, unsigned *out, unsigned max)
+{
+    unsigned n = 0;
+    for (int depth = 0; depth < 48 && n < max && c.Rip; ++depth) {
+        DWORD64 image, frame;
+        PVOID handler_data;
+        PRUNTIME_FUNCTION fn = RtlLookupFunctionEntry(c.Rip, &image, NULL);
+        if (c.Rip >= base && c.Rip - base < size) out[n++] = (unsigned)(c.Rip - base);
+        if (fn) RtlVirtualUnwind(UNW_FLAG_NHANDLER, image, c.Rip, fn, &c, &handler_data, &frame, NULL);
+        else if (depth == 0) { c.Rip = *(DWORD64 *)c.Rsp; c.Rsp += 8; }   /* a leaf function */
+        else break;
+    }
+    return n;
+}
 /* The first frame of the (suspended) thread's stack that lies inside the executable: the code that
  * made the call it is blocked in. 0 when the stack has no such frame within 48 levels. */
 static unsigned long long prof_exe_caller(CONTEXT c, unsigned long long base, unsigned long long size)
@@ -242,22 +294,29 @@ static DWORD WINAPI prof_run(void *arg)
 {
     enum { MAXS = 200000 };
     static unsigned long long samples[MAXS], callers[MAXS];
+    static unsigned stacks[MAXS / 4][16];
+    HANDLE thread = s_prof_job.render ? prof_busiest_thread() : s_prof_thread;
     unsigned n = 0;
     unsigned long long base = (unsigned long long)(uintptr_t)GetModuleHandleW(NULL);
     unsigned long long size = 0x4000000ull; /* the exe image is far smaller than 64 MB */
     DWORD end = GetTickCount() + (DWORD)s_prof_job.seconds * 1000u;
     (void)arg;
-    while (GetTickCount() < end && n < MAXS) {
+    if (!thread) return 0;
+    while (GetTickCount() < end && n < (s_prof_job.render ? MAXS / 4 : MAXS)) {
         CONTEXT c;
         memset(&c, 0, sizeof c);
         c.ContextFlags = CONTEXT_FULL;
-        if (SuspendThread(s_prof_thread) != (DWORD)-1) {
-            if (GetThreadContext(s_prof_thread, &c)) {
+        if (SuspendThread(thread) != (DWORD)-1) {
+            if (GetThreadContext(thread, &c)) {
                 samples[n] = c.Rip - base;
                 callers[n] = samples[n] < size ? 0 : prof_exe_caller(c, base, size);
+                if (s_prof_job.render) {
+                    unsigned depth = prof_stack(c, base, size, stacks[n], 16);
+                    if (depth < 16) stacks[n][depth] = 0;
+                }
                 ++n;
             }
-            ResumeThread(s_prof_thread);
+            ResumeThread(thread);
         }
         Sleep(1);
     }
@@ -266,6 +325,16 @@ static DWORD WINAPI prof_run(void *arg)
         if (f) {
             for (unsigned i = 0; i < n; ++i) {
                 unsigned long long rva = samples[i];
+                if (s_prof_job.render) {   /* "stack <module> <innermost exe rva> <its caller> ..." */
+                    HMODULE m = NULL;
+                    wchar_t full[MAX_PATH] = L"?";
+                    if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                                           (LPCWSTR)(uintptr_t)(rva + base), &m)) GetModuleFileNameW(m, full, MAX_PATH);
+                    fprintf(f, "stack %ls", rva < size ? L"exe" : wcsrchr(full, L'\\') ? wcsrchr(full, L'\\') + 1 : full);
+                    for (unsigned d = 0; d < 16 && stacks[i][d]; ++d) fprintf(f, " %x", stacks[i][d]);
+                    fputc('\n', f);
+                    continue;
+                }
                 if (rva < size) { fprintf(f, "exe %llx\n", rva); continue; }
                 {
                     HMODULE mod = NULL;
@@ -282,6 +351,7 @@ static DWORD WINAPI prof_run(void *arg)
             fclose(f);
         }
     }
+    if (s_prof_job.render) CloseHandle(thread);
     return 0;
 }
 #endif /* _WIN32 */
@@ -434,12 +504,14 @@ static void teleport_answer(const char *command, char *reply, size_t size)
     if ((fields == 2 || (fields == 3 && isfinite(heading))) &&
         isfinite(xyz[0]) && isfinite(xyz[2])) {
         request_teleport(xyz, fields == 3 ? heading : NAN, reply, size);
-    } else if (strncmp(command, "profile ", 8) == 0) {
+    } else if (strncmp(command, "profile ", 8) == 0 || strncmp(command, "profile-render ", 15) == 0) {
 #if defined(_WIN32)
-        int secs = 0, off = 0;
-        if (sscanf(command + 8, "%d %n", &secs, &off) >= 1 && secs > 0 && s_prof_thread) {
+        int secs = 0, off = 0, render = command[7] == '-';
+        const char *args = command + (render ? 15 : 8);
+        if (sscanf(args, "%d %n", &secs, &off) >= 1 && secs > 0 && s_prof_thread) {
             s_prof_job.seconds = secs;
-            snprintf(s_prof_job.path, sizeof s_prof_job.path, "%s", command + 8 + off);
+            s_prof_job.render = render;
+            snprintf(s_prof_job.path, sizeof s_prof_job.path, "%s", args + off);
             CloseHandle(CreateThread(NULL, 0, prof_run, NULL, 0, NULL));
             snprintf(reply, size, "{\"result\":\"started\"}");
         } else snprintf(reply, size, "{\"result\":\"no game thread yet\"}");
