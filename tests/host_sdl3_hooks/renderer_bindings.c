@@ -251,7 +251,7 @@ static void check_textured_bindings(const NvD3DTexture *t)
 {
     unsigned n;
     CHECK(bound[0].texture && bound[0].texture != s_dummy_2d);
-    CHECK(bound[0].sampler == sampler(t, 1, 0, no_pinned_samplers));
+    CHECK(bound[0].sampler == sampler(t, 1, 0, 0, no_pinned_samplers));
     for (n = 1; n < 4; n++) CHECK(bound[n].texture == s_dummy_2d && bound[n].sampler);
     for (n = 4; n < 8; n++) CHECK(bound[n].texture == s_dummy_cube);
     CHECK(bound[8].texture == s_dummy_2d);
@@ -276,6 +276,22 @@ static void test_ps_bindings(void)
         CHECK(pixels[20 * 64 + 20] == expected_texel(3, 5));
         check_textured_bindings(&t);
     }
+    {
+        NvD3DTexture nearest_mip = t;
+        NvD3DTexture linear_mip = t;
+        SDL_GPUSampler *guest_sampler, *quality_sampler;
+        nearest_mip.filter = (2u << 24) | (4u << 16);
+        linear_mip.filter = (2u << 24) | (6u << 16);
+        guest_sampler = sampler(&nearest_mip, 4, 0, 0, no_pinned_samplers);
+        quality_sampler = sampler(&linear_mip, 4, 0, 0, no_pinned_samplers);
+        CHECK(guest_sampler && quality_sampler && guest_sampler != quality_sampler);
+        CHECK(sampler(&nearest_mip, 4, 0, 1, no_pinned_samplers) == quality_sampler);
+        CHECK(sampler(&nearest_mip, 1, 0, 1, no_pinned_samplers) ==
+              sampler(&nearest_mip, 1, 0, 0, no_pinned_samplers));
+        s_world_trilinear = 0;
+        CHECK(sampler(&nearest_mip, 4, 0, 1, no_pinned_samplers) == guest_sampler);
+        s_world_trilinear = 1;
+    }
     /* Table churn: sampler objects bound by a batch are retained by SDL until
      * the batch runs, so a draw after many evictions still binds and samples. */
     {
@@ -283,7 +299,7 @@ static void test_ps_bindings(void)
         for (i = 0; i < 2 * SAMP_SLOTS; i++) {
             NvD3DTexture u = t;
             u.control0 = (i << 6) & 0x3FFFFFC0u;
-            CHECK(sampler(&u, 1, 0, no_pinned_samplers));
+            CHECK(sampler(&u, 1, 0, 0, no_pinned_samplers));
         }
     }
     textured_triangle(&st, 4);

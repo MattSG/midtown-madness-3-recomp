@@ -266,6 +266,7 @@ void nv2a_d3d_kick(void)
 /* Internal resolution relative to the guest's (see nv2a_d3d11.c). */
 static float s_scale = 1.0f, s_cur_sx = 1.0f, s_cur_sy = 1.0f;
 static uint32_t s_aniso = 16;
+static int s_world_trilinear = 1;
 
 static NvOverlayHooks s_overlay;
 
@@ -1302,7 +1303,7 @@ static SDL_GPUSamplerAddressMode addr_mode(uint32_t m)
 }
 
 static SDL_GPUSampler *sampler(const NvD3DTexture *t, int levels, int reduce,
-                               void *const *pinned)
+                               int world_texture, void *const *pinned)
 {
     uint32_t minf = (t->filter >> 16) & 0xFF, magf = (t->filter >> 24) & 0xF;
     int bias13 = (int)(t->filter & 0x1FFF);
@@ -1310,6 +1311,11 @@ static SDL_GPUSampler *sampler(const NvD3DTexture *t, int levels, int reduce,
     uint32_t i;
     size_t slot;
     int found;
+    /* Blend adjacent authored mips for bilinear world materials. Keep the
+     * guest's LOD range and bias, and leave point/lookup and render-target
+     * samplers alone. Use the effective filter in the sampler cache key. */
+    if (s_world_trilinear && world_texture && levels > 1 && minf == 4)
+        minf = 6;
     if (bias13 & 0x1000) bias13 -= 0x2000;
     key = (uint64_t)minf | ((uint64_t)magf << 8) | ((uint64_t)(bias13 & 0x1FFF) << 12) |
           ((uint64_t)(levels & 15) << 25) | ((uint64_t)(reduce != 0) << 29) |
@@ -1476,6 +1482,8 @@ int nv2a_d3d_init(void)
     }
     display_config(1);
     pipe_list_load();
+    if ((e = getenv("RECOMP_WORLD_TRILINEAR")) != NULL)
+        s_world_trilinear = strcmp(e, "0") != 0;
     if ((e = getenv("RECOMP_ANISO")) != NULL) s_aniso = (uint32_t)atoi(e);
     if (s_aniso < 1) s_aniso = 1;
     if (s_aniso > 16) s_aniso = 16;
@@ -2493,7 +2501,9 @@ static int setup_pipeline(const NvD3DState *st, int topology, Surface **out_s,
         if (!view) continue;
         if (tex_volume(t)) srv[9 + n] = view;
         else if (t->cube && !rt) srv[4 + n] = view; else srv[n] = view;
-        smp[n] = sampler(t, levels, reduce, smp);
+        int world_texture = !rt && !zt && kind != K_LIN && !tex_volume(t) &&
+                            wdepth && st->depth_test && st->depth_mask;
+        smp[n] = sampler(t, levels, reduce, world_texture, smp);
         if (n == 0 && !t->cube && !tex_volume(t) && s_overlay.cubic_filter_0 &&
             s_overlay.cubic_filter_0(st, rt != NULL, (uint32_t)levels))
             s_draw_bspline = 1;
