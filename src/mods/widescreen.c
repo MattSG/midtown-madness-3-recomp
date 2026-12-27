@@ -251,3 +251,34 @@ void sub_0025968E(void)
      * to restore at the advanced stack pointer. The camera setup copies
      * its separate frame arguments into +1FA4/+1FA8 for visibility. */
 }
+
+/* Frame interpolation draws the newest step's objects as seen from part way back
+ * to the step before. In a turn that view reaches past the newest one's edge,
+ * where the game had already left the buildings out: sky flashed at the side of
+ * the screen. The camera's culling planes (0xF3F93) and the city's (0x22888A)
+ * are built for a view 15% wider, about 4 degrees a side; the picture is not. */
+static float cull_wider(uint32_t camera)
+{
+    float aspect = camera ? MEMF(camera + 0x1FA8) : 0.0f;
+    if (!mm3_mod_on(MM3_MOD_INTERP) || !(aspect > 1.2f)) return 0.0f;   /* not square environment maps */
+    MEMF(camera + 0x1FA8) = aspect * 1.15f;
+    return aspect;
+}
+
+extern void sub_000F3F93_original(void);
+void sub_000F3F93(void)
+{
+    uint32_t camera = MEM32(g_esp + 4);
+    float aspect = cull_wider(camera);
+    sub_000F3F93_original();
+    if (aspect) MEMF(camera + 0x1FA8) = aspect;
+}
+
+extern void sub_0022888A_original(void);
+void sub_0022888A(void)
+{
+    uint32_t camera = MEM32(g_ecx + 8);
+    float aspect = cull_wider(camera);
+    sub_0022888A_original();
+    if (aspect) MEMF(camera + 0x1FA8) = aspect;
+}

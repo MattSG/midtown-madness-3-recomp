@@ -32,14 +32,42 @@ void sub_001EEC53_original(void) {
     memcpy(captured, (const void *)XBOX_PTR(g_esp + 4), sizeof captured);
     g_esp += 60; /* Native RET 56. */
 }
+static float culled_aspect;
+void sub_000F3F93_original(void);
+void sub_0022888A_original(void);
 #include "mods.h"
+static int interpolating;
 int mm3_mod_on(int mod) {
+    if (mod == MM3_MOD_INTERP) return interpolating;
     const char *setting = getenv(mod == MM3_MOD_WIDESCREEN ? "MM3_MOD_WIDESCREEN" : "MM3_MOD_FOV");
     return !setting || strcmp(setting, "0") != 0;
 }
 #include "production_widescreen.c"
 #include "camera_math.c"
 #include "slot_publish.c"
+void sub_000F3F93_original(void) { culled_aspect = MEMF(camera + 0x1FA8); }
+void sub_0022888A_original(void) { culled_aspect = MEMF(camera + 0x1FA8); }
+
+/* Culling sees a wider view while frames in between are drawn; the camera's own aspect is as it was after,
+ * and a square environment map's is left alone. */
+static void check_culling(void) {
+    static void (*const cull[2])(void) = {sub_000F3F93, sub_0022888A};
+    uint32_t esp = g_esp, ecx = g_ecx;
+    for (int k = 0; k < 2; ++k)
+        for (int on = 0; on < 2; ++on)
+            for (int wide = 0; wide < 2; ++wide) {
+                float aspect = wide ? 1.6f : 1.0f;
+                interpolating = on;
+                MEMF(camera + 0x1FA8) = aspect;
+                g_esp = stack; MEM32(stack + 4) = camera;
+                g_ecx = 0x15000; MEM32(0x15000 + 8) = camera;
+                culled_aspect = 0;
+                cull[k]();
+                assert(culled_aspect == (on && wide ? aspect * 1.15f : aspect));
+                assert(MEMF(camera + 0x1FA8) == aspect);
+            }
+    interpolating = 0; g_esp = esp; g_ecx = ecx;
+}
 
 #define eax g_eax
 #define ecx g_ecx
@@ -181,7 +209,7 @@ int main(int argc, char **argv) {
     override = strtof(argv[1], NULL);
     g_xbox_mem_offset = (ptrdiff_t)memory;
     native_constants();
-    chase_contract(); projection_contract(override);
+    chase_contract(); projection_contract(override); check_culling();
     printf("PASS camera: near-only +0.25m, native matrix/culling, FOV %.3g, four aspects, ABI guards\n", override);
     return 0;
 }
