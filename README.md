@@ -91,6 +91,17 @@ The launcher settings and explicit environment overrides take precedence.
 City view distance defaults to 2×. Higher values are available under
 **View distance** and can cause frame stalls in dense scenes.
 
+**Contact occlusion** adds subtle local depth shading. **Fog start**, **Fog end**
+and **Fog density** control the extended-view haze. The start and end are
+fractions of the current camera's far plane. Defaults preserve the previous
+fog curve and keep contact occlusion off. These options use the extended
+draw-distance mod's depth pass and work on Vulkan and Direct3D 12.
+
+For a stock-distance comparison set `MM3_MOD_DRAW_DISTANCE=0`,
+`RECOMP_WORLD_TRILINEAR=0`, `MM3_FACADE_FLOORS=2`,
+`RECOMP_ANISO=1` and `RECOMP_RENDER_SCALE=1`. Keep the remaining settings
+identical between benchmark runs.
+
 ## Xbox saves
 
 Saves copied from an Xbox show as damaged until they are re-signed for this port.

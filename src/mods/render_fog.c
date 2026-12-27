@@ -1,6 +1,7 @@
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
+#include "env_range.h"
 #include "render_fog.h"
 #include "render_fog_sdlgpu.h"
 
@@ -8,14 +9,34 @@ extern int nv2a_sdlgpu_host_draw_replayable(const NvD3DState *, int (*)(const Nv
                                             const void *, size_t);
 
 /* Plain data only: frame interpolation keeps a copy and draws the pass again (nv2a_sdlgpu.c). */
-typedef struct { float scale,start,end; uint32_t argb,flags; float sky[4]; } FogArgs;
+typedef struct {
+    float scale, start, end, density, contact;
+    uint32_t argb, flags;
+    float sky[4];
+} FogArgs;
+
+static struct {
+    int ready;
+    float start, end, density, contact;
+} fog_settings;
+
+static void fog_load_settings(void)
+{
+    if (fog_settings.ready) return;
+    fog_settings.start = recomp_env_float_in_range("MM3_FOG", "RECOMP_FOG_START", 0, 0, .95f);
+    fog_settings.end = recomp_env_float_in_range("MM3_FOG", "RECOMP_FOG_END", 0, 0, 1);
+    fog_settings.density = recomp_env_float_in_range("MM3_FOG", "RECOMP_FOG_DENSITY", 1, .05f, 4);
+    fog_settings.contact = recomp_env_float_in_range("MM3_FOG", "RECOMP_CONTACT_AO", 0, 0, .6f);
+    fog_settings.ready = 1;
+}
 static int fog_target(const NvHostTarget *target,void *user)
 {
     const FogArgs *a = user;
-    float params[12] = {a->start,1.f/(a->end-a->start),
+    float params[16] = {a->start,1.f/(a->end-a->start),
         a->scale*(target->depth_bits == 16 ? 65536.f : 16777216.f),
         (a->flags & MM3_FOG_SKY_FILL) ? 1.f : 0.f,
-        ((a->argb>>16)&255)/255.f,((a->argb>>8)&255)/255.f,(a->argb&255)/255.f,0};
+        ((a->argb>>16)&255)/255.f,((a->argb>>8)&255)/255.f,(a->argb&255)/255.f,0,
+        0,0,0,0, a->density,a->contact,(float)target->width,(float)target->height};
     if (a->flags & MM3_FOG_SKY_FADE) {
         params[8] = 2.f*a->sky[0]/target->width;
         params[9] = -2.f*a->sky[1]/target->height;
@@ -36,7 +57,15 @@ void mm3_render_fog(const NvD3DState *state,float depth_to_world,float far_clip,
         !isfinite(sky[2]) || !isfinite(sky[3]) || sky[3] <= 0)) return;
     if (!isfinite(depth_to_world) || !isfinite(far_clip) || !isfinite(start) || !isfinite(end) ||
         depth_to_world <= 0 || far_clip <= 0 || start < 0 || end <= start || end > far_clip || !state) return;
-    FogArgs args = {depth_to_world,start,end,argb,flags,{0,0,0,0}};
+    fog_load_settings();
+    float adjusted_start = fog_settings.start > 0 ? far_clip * fog_settings.start : start;
+    float adjusted_end = fog_settings.end > 0 ? far_clip * fog_settings.end : end;
+    if (adjusted_end - adjusted_start >= far_clip * .01f) {
+        start = adjusted_start;
+        end = adjusted_end;
+    }
+    FogArgs args = {depth_to_world, start, end, fog_settings.density, fog_settings.contact,
+                    argb, flags, {0,0,0,0}};
     if (sky) memcpy(args.sky,sky,sizeof args.sky);
     nv2a_sdlgpu_host_draw_replayable(state,fog_target,&args,sizeof args);
 }

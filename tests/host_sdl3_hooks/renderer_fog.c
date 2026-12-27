@@ -99,7 +99,52 @@ static void test_native_fog(void)
     puts("PASS: dedicated fog pass reads depth, preserves near/sky/alpha, optionally rebuilds skyline alpha, fades mid/far, rejects invalid ranges, and restores subsequent UI rendering");
 }
 
+static void draw_contact_plane(const NvD3DState *st, float x0, float x1, float depth)
+{
+    float w = 1.f / (depth * 16777216.f);
+    float z = (1000.f / 990.f - 10.f / (990.f * depth)) * 16777215.f;
+    float positions[4][4] = {{x0,8,z,w}, {x1,8,z,w}, {x0,56,z,w}, {x1,56,z,w}};
+    NvD3DAttrib attr[16] = {0};
+    float def[16][4] = {0};
+    uint32_t indices[] = {0,1,2,2,1,3};
+    attr[0] = (NvD3DAttrib){1,2,4,16,(const uint8_t *)positions};
+    def[3][0] = def[3][3] = 1;
+    nv2a_d3d_draw_ub(st, NV_D3D_TRIANGLES, attr, def, 0, indices, 6, 0, 3, NULL);
+}
+
+static void test_fog_settings(void)
+{
+    NvD3DState state = draw_state();
+    uint32_t before[64 * 64], after[64 * 64];
+    uint32_t original, light;
+    state.z_perspective = state.depth_mask = 1;
+    original = native_fog_pixel(&state, .5f, 200);
+    fog_settings.density = .4f;
+    light = native_fog_pixel(&state, .5f, 200);
+    CHECK((light >> 16) > (original >> 16));
+    fog_settings.start = .6f; fog_settings.end = .95f;
+    CHECK(native_fog_pixel(&state, .5f, 200) == 0xFF0000);
+    fog_settings.start = .95f; fog_settings.end = .6f;
+    CHECK(native_fog_pixel(&state, .5f, 200) == light);
+    fog_settings.start = fog_settings.end = 0;
+    fog_settings.density = 1;
+
+    state.depth_test = 1;
+    nv2a_d3d_clear(&state, 0xF1, 0x80FF0000, 0xFFFFFF00, 0, 0, 63, 63);
+    draw_contact_plane(&state, 8, 32, .009f);
+    draw_contact_plane(&state, 32, 56, .010f);
+    read_target(before);
+    fog_settings.contact = .5f;
+    mm3_render_fog(&state, 1000.f / 16777216.f, 1000, 200, 800, 0xFF0000FF, 0, NULL);
+    read_target(after);
+    CHECK((after[28*64+32] & 0xFFFFFF) < (before[28*64+32] & 0xFFFFFF));
+    CHECK(after[28*64+48] == before[28*64+48]);
+    CHECK(after[28*64+60] == before[28*64+60]);
+    CHECK((after[28*64+32] >> 24) == (before[28*64+32] >> 24));
+    puts("PASS: fog range and density, edge-local contact occlusion, and unchanged sky, planar interior and alpha");
+}
+
 int main(void) {
  test_setenv("RECOMP_RENDER_SCALE","1"); test_setenv("RECOMP_ASPECT","4:3");
- test_setenv("RECOMP_FPS_LIMIT","0"); CHECK(nv2a_d3d_init()); test_native_fog(); return 0;
+ test_setenv("RECOMP_FPS_LIMIT","0"); CHECK(nv2a_d3d_init()); test_native_fog(); test_fog_settings(); return 0;
 }
