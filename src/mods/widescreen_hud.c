@@ -195,22 +195,37 @@ static void frame(void)
  * widened target, or a quad within a few pixels of the full width. Those
  * were the night glow composite and the intro letterbox bars. The pack
  * fails a run on any [WS_SQUEEZE] line. */
-static void audit_squeeze(const NvOverlayDraw *d, float xlo, float xhi, float ylo, float yhi, int follow)
+static void audit_squeeze(const NvOverlayDraw *d, float xlo, float xhi, float ylo, float yhi, int follow,
+                          const NvD3DAttrib *route_uv, const float *dx, float squeeze, float shift)
 {
     static int on = -1;
     static uint32_t seen[64];
     static unsigned n;
+    float half = d->gw * 0.5f, lo = 1e30f, hi = -1e30f;
     uint32_t sig, i;
     if (on < 0) { const char *e = getenv("MM3_WS_AUDIT"); on = e && *e && *e != '0'; }
     /* Name tags and light flares keep their projected centre (follow); only
      * their width is squeezed, which is right for small sprites. */
-    if (!on || !((d->reads_wide && !follow) || (xlo <= 8.0f && xhi >= d->gw - 8.0f))) return;
+    if (!on || xhi <= 0.0f || xlo >= d->gw || yhi <= 0.0f || ylo >= d->gh) return;
+    if (follow ? !RECOMP_SPANS(xlo, xhi, d->gw) || xlo < -8.0f || xhi > d->gw + 8.0f
+               : !d->reads_wide && !(xlo <= 8.0f && xhi >= d->gw - 8.0f)) return;
+    /* Where the draw lands: hud_split widens a full-screen quad again. */
+    for (i = 0; i < d->ni; ++i) {
+        uint32_t v = d->idx[i] - d->lo;
+        float x;
+        if (v >= d->count || map_route_vertex(route_uv, d->idx[i])) continue;
+        x = half + (d->pos[v][0] + (dx ? dx[v] : 0.0f) - half) * squeeze + shift * half;
+        if (x < lo) lo = x;
+        if (x > hi) hi = x;
+    }
+    if (hi - lo >= (xhi - xlo) - 1.0f || (lo <= 8.0f && hi >= d->gw - 8.0f)) return;
     sig = d->tex * 2654435761u ^ (uint32_t)(int)xlo << 20 ^ (uint32_t)(int)xhi << 8 ^
           (uint32_t)(int)ylo ^ (uint32_t)(int)yhi << 14;
     for (i = 0; i < n && i < 64; ++i) if (seen[i] == sig) return;
     seen[n++ % 64] = sig;
-    fprintf(stderr, "[WS_SQUEEZE] tex=%08X box=%.3f,%.3f,%.3f,%.3f of %.0fx%.0f textured=%d reads_wide=%d pause=%d\n",
-            d->tex, xlo, xhi, ylo, yhi, d->gw, d->gh, d->textured, d->reads_wide, mm3_pause_ui_active());
+    fprintf(stderr, "[WS_SQUEEZE] tex=%08X box=%.3f,%.3f,%.3f,%.3f of %.0fx%.0f lands=%.1f..%.1f textured=%d reads_wide=%d pause=%d hud=%d,%d\n",
+            d->tex, xlo, xhi, ylo, yhi, d->gw, d->gh, lo, hi, d->textured, d->reads_wide,
+            mm3_pause_ui_active(), s_hud_prev, s_hud_seen);
 }
 
 static int place(const NvOverlayDraw *d, float *dx, float *squeeze, float *shift)
@@ -259,7 +274,15 @@ static int place(const NvOverlayDraw *d, float *dx, float *squeeze, float *shift
     if (hud_active() && (map_part || !(wide_x && (!d->textured || d->reads_wide || route_n)))) {
         *squeeze = narrow;
         centered = mm3_pause_ui_active();
-        if (!centered) {
+        if (d->reads_wide && !map_part) {
+            /* A sprite reading the widened scene (the sun's lens flare
+             * and its visibility probe) is world-anchored like a tag, also
+             * in the fly-by before the HUD shows and behind the pause menu;
+             * the HUD never reads the scene. */
+            follow = 1;
+            use_dx = dx && hud_split(d->pos, d->count, d->idx, d->lo, d->ni,
+                d->per, gw, narrow, 1, dx, route_uv);
+        } else if (!centered) {
             if (map_part) {
                 if (map_part == 1) {
                     s_frame_map_anchor = xhi <= gw * 0.5f ? -1 : xlo >= gw * 0.5f ? 1 : 0;
@@ -269,14 +292,6 @@ static int place(const NvOverlayDraw *d, float *dx, float *squeeze, float *shift
                 s_frame_tag_window = 0;
                 if (InterlockedCompareExchange(&s_frame_map_valid, 0, 0))
                     *shift = (float)s_frame_map_anchor * (1.0f - narrow);
-            } else if (d->reads_wide) {
-                /* A sprite reading the widened scene (the sun's lens flare
-                 * and its visibility probe) is world-anchored like a tag, also
-                 * in the fly-by before the HUD shows; the HUD never reads
-                 * the scene. */
-                follow = 1;
-                use_dx = dx && hud_split(d->pos, d->count, d->idx, d->lo, d->ni,
-                    d->per, gw, narrow, 1, dx, route_uv);
             } else if (!s_hud_prev && !s_hud_seen) {
                 /* Post-race controls hidden behind no minimap share one
                  * centred transform, including their separate cap draws. */
@@ -292,7 +307,8 @@ static int place(const NvOverlayDraw *d, float *dx, float *squeeze, float *shift
             }
         }
     }
-    if (*squeeze != 1.0f && !map_part) audit_squeeze(d, xlo, xhi, ylo, yhi, follow);
+    if (*squeeze != 1.0f && !map_part) audit_squeeze(d, xlo, xhi, ylo, yhi, follow, route_uv,
+                                                    use_dx ? dx : NULL, *squeeze, *shift);
     if (route_n && dx && !mm3_pause_ui_active()) {
         float map_shift = InterlockedCompareExchange(&s_frame_map_valid, 0, 0) ?
             (float)s_frame_map_anchor * (1.0f - narrow) : 0.0f;

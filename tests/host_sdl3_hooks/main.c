@@ -33,6 +33,29 @@ static void on_override(void) {}
 static void on_kbd(XBOX_INPUT_STATE *s, BOOL m) { (void)s; (void)m; }
 static int in_menu(void) { return 0; }
 
+static SDL_JoystickID attach_pad(void)
+{
+    SDL_VirtualJoystickDesc d;
+    SDL_INIT_INTERFACE(&d);
+    d.type = SDL_JOYSTICK_TYPE_GAMEPAD;
+    d.vendor_id = 0x1209;
+    d.product_id = 0xF00D;
+    d.naxes = SDL_GAMEPAD_AXIS_COUNT;
+    d.nbuttons = SDL_GAMEPAD_BUTTON_COUNT;
+    return SDL_AttachVirtualJoystick(&d);
+}
+
+/* The left stick each port reads, or -1 with no pad there, once the hot-plug scan has run. */
+static void read_ports(int out[4])
+{
+    int16_t lx;
+    SDL_Delay(1100);
+    SDL_UpdateGamepads();
+    xbox_InputHostPad(3, NULL, NULL, NULL, &lx, NULL, NULL, NULL);     /* one call seats every pad */
+    for (int i = 0; i < 4; i++)
+        out[i] = xbox_InputHostPad((uint32_t)i, NULL, NULL, NULL, &lx, NULL, NULL, NULL) == 0 ? lx : -1;
+}
+
 int main(void)
 {
     SDL_setenv_unsafe("SDL_AUDIO_DRIVER", "dummy", 1);
@@ -43,15 +66,7 @@ int main(void)
     mm3_sdl3_install_pads();
     SDL_Init(SDL_INIT_GAMEPAD);
     {
-        SDL_VirtualJoystickDesc d;
-        SDL_JoystickID id;
-        SDL_INIT_INTERFACE(&d);
-        d.type = SDL_JOYSTICK_TYPE_GAMEPAD;
-        d.vendor_id = 0x1209;
-        d.product_id = 0xF00D;
-        d.naxes = SDL_GAMEPAD_AXIS_COUNT;
-        d.nbuttons = SDL_GAMEPAD_BUTTON_COUNT;
-        id = SDL_AttachVirtualJoystick(&d);
+        SDL_JoystickID id = attach_pad();
         CHECK(id != 0);
         SDL_Joystick *j = SDL_OpenJoystick(id);
         CHECK(j != NULL);
@@ -77,6 +92,24 @@ int main(void)
         CHECK(xbox_InputSetState(0, &(XBOX_VIBRATION){1000, 1000}) == ERROR_SUCCESS);
         CHECK(xbox_InputIsConnected(0));
         PASS("pads: xbox_InputHostPad, rumble, connected");
+
+        /* Four players; the first unplugs and plugs in again: nobody else's pad moves. */
+        int p[4];
+        for (int i = 1; i < 4; i++) {
+            SDL_Joystick *more = SDL_OpenJoystick(attach_pad());
+            CHECK(more && SDL_SetJoystickVirtualAxis(more, SDL_GAMEPAD_AXIS_LEFTX, (Sint16)(1000 * i)));
+        }
+        read_ports(p);
+        CHECK(p[0] == 20000 && p[1] == 1000 && p[2] == 2000 && p[3] == 3000);
+        SDL_CloseJoystick(j);
+        CHECK(SDL_DetachVirtualJoystick(id));
+        read_ports(p);
+        CHECK(p[0] == -1 && p[1] == 1000 && p[2] == 2000 && p[3] == 3000);
+        j = SDL_OpenJoystick(attach_pad());
+        CHECK(j && SDL_SetJoystickVirtualAxis(j, SDL_GAMEPAD_AXIS_LEFTX, 4000));
+        read_ports(p);
+        CHECK(p[0] == 4000 && p[1] == 1000 && p[2] == 2000 && p[3] == 3000);
+        PASS("pads: four players keep their ports through an unplug");
     }
     xbox_InputSetKeyboardHook(on_kbd);
     xbox_InputSetMenuProbe(in_menu);

@@ -350,6 +350,13 @@ int main(void)
         return 1;
     }
 
+    /* Split screen: one Xbox pad for each controller the PC has, whenever it
+     * is connected. */
+    if (!getenv("RECOMP_USB_PADS") && _putenv_s("RECOMP_USB_PADS", "auto") != 0) {
+        fprintf(stderr, "cannot configure MM3 controllers\n");
+        return 1;
+    }
+
     /* MM3 releases large model buffers through NtFreeVirtualMemory when a
      * scene is destroyed. The shared runtime leaves NT heap reclamation
      * opt-in; without it each race/menu round trip retains those buffers

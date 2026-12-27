@@ -35,7 +35,25 @@ class AudioChecks(unittest.TestCase):
         s = np.concatenate((np.zeros(RATE // 2, np.int32), tone(), np.zeros(RATE // 2, np.int32)))
         self.assertEqual(found(s), [])
         s[RATE: RATE + RATE // 100] = 0
+        self.assertEqual([st for st, f in found(s) if "gap" in f], ["warn"])
+        s[RATE * 2: RATE * 2 + RATE // 100] = 0
         self.assertEqual([st for st, f in found(s) if "gap" in f], ["fail"])
+
+    def test_late_third_packet_of_the_menu_music_is_not_a_hole(self):
+        s = tone()
+        s[6057:6057 + 500] = 0
+        self.assertEqual(found(s), [])
+
+    def test_loud_steps_on_the_grid_by_chance_are_not_crackle(self):
+        s = tone(seconds=4)
+        s[np.arange(100, 5000) * 33] += 20000
+        self.assertEqual([f for st, f in found(s) if "crackle" in f], [])
+
+    def test_silence_between_sounds_is_not_a_hole(self):
+        fade = np.minimum(1, np.arange(RATE, 0, -1) / 4800)
+        a = (tone(seconds=1) * fade).astype(np.int32)
+        s = np.concatenate((a, np.zeros(RATE // 10, np.int32), a, np.zeros(RATE * 3, np.int32), tone()))
+        self.assertEqual([f for st, f in found(s) if "gap" in f], [])
 
     def test_near_silence_only_warns(self):
         self.assertEqual([st for st, _ in found(tone(amp=10))], ["warn"])
