@@ -1554,6 +1554,7 @@ typedef struct {
     int gpu_dirty;
     int cpu_present_pending;
     uint32_t synced_frame, used_frame;
+    uint32_t compared_frame, steady;    /* last whole compare with guest memory; compares in a row without a CPU write */
     uint32_t seq, allocation;
 } Surface;
 
@@ -1712,6 +1713,12 @@ static const uint8_t *surface_guest_rows(const Surface *s, uint32_t *pitch)
 static uint8_t *s_sync_rows;
 static size_t s_sync_cap;
 
+/* A target the CPU has not touched for this many frames is compared whole once a frame; the later kicks of
+ * the frame compare every eighth row. A picture drawn by the CPU (a loading screen's briefing, a movie) shows
+ * up in those at once; a mark less than eight rows high waits for the next frame. */
+#define SURFACE_STEADY_FRAMES 60
+#define SURFACE_PROBE_ROWS 8
+
 /* CPU writes to a surface's guest memory, merged over what the GPU drew (see
  * surface_sync_impl in nv2a_d3d11.c). */
 static void surface_sync_impl(Surface *s, int force)
@@ -1731,10 +1738,20 @@ static void surface_sync_impl(Surface *s, int force)
     g = surface_guest_rows(s, &pitch);
     if (!g) return;
     if (s->shadow) {
-        for (y = 0; y < s->h; y++)
+        int whole = force || s_texture_cache_reference || s->compared_frame != s_frame ||
+                    s->steady < SURFACE_STEADY_FRAMES;
+        for (y = 0; y < s->h; y += whole ? 1 : SURFACE_PROBE_ROWS)
             if (memcmp(g + (size_t)y * pitch, s->shadow + (size_t)y * rowb, rowb))
                 break;
-        if (y == s->h) { s->synced_frame = s_epoch; return; }
+        if (y >= s->h) {
+            if (whole && s->compared_frame != s_frame) {
+                s->compared_frame = s_frame;
+                if (s->steady < SURFACE_STEADY_FRAMES) s->steady++;
+            }
+            s->synced_frame = s_epoch;
+            return;
+        }
+        s->steady = 0;
     }
     if (bytes > s_sync_cap) {
         uint8_t *rows = (uint8_t *)realloc(s_sync_rows, bytes);

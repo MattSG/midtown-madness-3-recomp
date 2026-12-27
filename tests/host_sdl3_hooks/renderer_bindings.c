@@ -370,6 +370,31 @@ static void test_aa_extent(void)
     puts("PASS: an anti-aliased target has the size the title gave it");
 }
 
+/* CPU writes to a target reach it: a picture at the next kick, a single pixel by the next frame. */
+static void test_surface_probe(void)
+{
+    NvD3DState st = draw_state();
+    uint32_t *mem = (uint32_t *)guest(st.color_addr), pixels[64 * 64];
+    Surface *s;
+    int i;
+    st.surface_format = 0x28;
+    nv2a_d3d_clear(&st, 0xF0, 0xFF000000, 0, 0, 0, 63, 63);
+    s = surface_find(st.color_addr);
+    CHECK(s && s->shadow);
+    for (i = 0; i <= SURFACE_STEADY_FRAMES; i++) { s_frame++; nv2a_d3d_kick(); surface_sync(s, 0); }
+    CHECK(s->steady == SURFACE_STEADY_FRAMES);
+    for (i = 0; i < 64 * 16; i++) mem[64 * 20 + i] = 0xFF00FF00;
+    nv2a_d3d_kick(); surface_sync(s, 0);
+    read_target(pixels);
+    CHECK(pixels[64 * 25 + 3] == 0xFF00FF00);
+    for (i = 0; i <= SURFACE_STEADY_FRAMES; i++) { s_frame++; nv2a_d3d_kick(); surface_sync(s, 0); }
+    mem[64 * 3 + 7] = 0xFFFF00FF;
+    s_frame++; nv2a_d3d_kick(); surface_sync(s, 0);
+    read_target(pixels);
+    CHECK(pixels[64 * 3 + 7] == 0xFFFF00FF);
+    puts("PASS: CPU writes to a steady target are found");
+}
+
 static void test_texture_probe(void)
 {
     NvD3DTexture t = {0};
@@ -623,6 +648,7 @@ int main(int argc, char **argv)
     else if (!strcmp(argv[1], "renderer_caches")) test_renderer_caches();
     else if (!strcmp(argv[1], "aa_extent")) test_aa_extent();
     else if (!strcmp(argv[1], "texture_probe")) test_texture_probe();
+    else if (!strcmp(argv[1], "surface_probe")) test_surface_probe();
     else if (!strcmp(argv[1], "surface_chain")) test_surface_chain();
     else if (!strcmp(argv[1], "ps_reset")) test_ps_reset();
     else if (!strcmp(argv[1], "overlay_upload")) test_overlay_upload();
