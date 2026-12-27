@@ -81,6 +81,16 @@ F11 or Alt+Enter toggles fullscreen.
 - **Menu keys and mouse** to click through game menus.
 - If audio stutters, set **Audio > Sound processor > Off**.
 
+World materials with authored mipmaps blend adjacent levels to reduce
+shimmering during motion. Set `RECOMP_WORLD_TRILINEAR=0` to use the original
+mip transitions.
+
+The Quality profile (`python scripts/play.py --profile Quality`) uses 3×
+detail distance and models the lowest three floors of nearby buildings.
+The launcher settings and explicit environment overrides take precedence.
+City view distance defaults to 2×. Higher values are available under
+**View distance** and can cause frame stalls in dense scenes.
+
 ## Xbox saves
 
 Saves copied from an Xbox show as damaged until they are re-signed for this port.

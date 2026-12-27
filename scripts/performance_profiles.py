@@ -3,7 +3,7 @@ import ast
 from pathlib import Path
 
 PROFILE_FILE = Path(__file__).resolve().parents[1] / "src/mm3_performance_profiles.def"
-FIELDS = ("render_scale", "msaa", "draw_distance", "aniso", "fps_limit")
+FIELDS = ("render_scale", "msaa", "draw_distance", "facade_floors", "aniso", "fps_limit")
 
 
 def load_profiles(path=PROFILE_FILE):
@@ -14,8 +14,8 @@ def load_profiles(path=PROFILE_FILE):
         if not line.startswith("MM3_PROFILE(") or not line.endswith(")"):
             raise ValueError(f"{path}:{number}: expected MM3_PROFILE row")
         row = ast.literal_eval(line[len("MM3_PROFILE"):])
-        if not isinstance(row, tuple) or len(row) != 6 or not all(isinstance(v, str) for v in row):
-            raise ValueError(f"{path}:{number}: expected six strings")
+        if not isinstance(row, tuple) or len(row) != len(FIELDS) + 1 or not all(isinstance(v, str) for v in row):
+            raise ValueError(f"{path}:{number}: expected {len(FIELDS) + 1} strings")
         name, *values = row
         if name in profiles:
             raise ValueError(f"{path}:{number}: duplicate profile {name}")
