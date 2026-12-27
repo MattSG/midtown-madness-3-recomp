@@ -46,6 +46,16 @@ int main(void)
         assert(fabs(c.next_present - .060) < 1e-9);
         assert(!mm3_tick_clock_present(&c, .055));
     }
+    {   /* Catching up after a hitch leaves the window alone; a host that stays behind does not. */
+        Mm3TickClock c;
+        int n;
+        mm3_tick_clock_reset(&c, 0, 30, 60);
+        while (mm3_tick_clock_take(&c, 5)) assert(!mm3_tick_clock_starved(&c));
+        assert(mm3_tick_clock_present(&c, 5));
+        for (n = 1; n <= 20; ++n) assert(mm3_tick_clock_take(&c, 5 + n * .05));
+        assert(mm3_tick_clock_starved(&c));
+        assert(mm3_tick_clock_present(&c, 7) && !mm3_tick_clock_starved(&c));
+    }
     assert(mm3_tick_rate(NULL) == 30 && mm3_tick_rate("garbage") == 30);
     assert(mm3_tick_rate("60oops") == 30 && mm3_tick_rate("0") == 30);
     assert(mm3_tick_rate("75") == 75 && mm3_tick_rate("120") == 120);
