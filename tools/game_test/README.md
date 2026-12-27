@@ -314,7 +314,7 @@ python tools/game_test/presentmon.py --presentmon C:/tools/PresentMon.exe --exe 
 ```
 
 `--workload day` measures menus, driving and a fixed Montmartre viewpoint.
-`--workload night` measures menus and an AI Checkpoint race at night.
+`--workload night` measures menus and a Paris cruise at night.
 For a custom JSON scenario, use `--scenario` and one or more
 `--window NAME:STEP` arguments with zero-based step indexes. Increase
 `--trace-seconds` for longer scenarios.

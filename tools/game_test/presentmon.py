@@ -112,6 +112,12 @@ def summarize(path, pid, started_ms, events, windows):
     return results
 
 
+def choose_night(steps):
+    """Cruise options of driving.json: four rows down to Time of day, three right to Night."""
+    steps[8:8] = ([{"action": "press", "buttons": "down", "after": .7}] * 4 +
+                  [{"action": "press", "buttons": "right", "after": .7}] * 3 + [{"action": "capture"}])
+
+
 def workload(name):
     root = Path(__file__).resolve().parent
     if name == "day":
@@ -131,14 +137,11 @@ def workload(name):
         ])
         return scenario, [("menu", 3), ("driving", 15), ("montmartre", 21)]
 
-    scenario = json.loads((root / "ai-start.json").read_text(encoding="utf-8"))
-    # The fifth Paris Checkpoint has an authored night lighting preset.
-    # The caller enables race availability only in this private launch.
-    scenario["steps"][10:10] = [
-        {"action": "press", "buttons": "right", "after": 1.8} for _ in range(4)
-    ] + [{"action": "capture"}]
-    scenario["name"] = "Paris Checkpoint track 05 at night"
-    return scenario, [("menu", 3), ("night_checkpoint", 22)]
+    scenario = json.loads((root / "driving.json").read_text(encoding="utf-8"))
+    choose_night(scenario["steps"])
+    scenario["steps"].append({"action": "wait", "seconds": 8})
+    scenario["name"] = "Paris cruise at night"
+    return scenario, [("menu", 3), ("night_driving", len(scenario["steps"]) - 3)]
 
 
 def main():
@@ -171,8 +174,6 @@ def main():
     if not windows or any(not 0 <= step < len(scenario["steps"]) for _, step in windows):
         parser.error("Select at least one valid measurement step with --window")
     env = dict(value.split("=", 1) for value in args.env)
-    if args.workload == "night":
-        env["MM3_UNLOCK_ALL_RACES"] = "1"
     tool = args.presentmon.resolve(strict=True)
     trace = gpu_probe = None
     trace_name = f"MM3-{uuid.uuid4().hex}"

@@ -13,6 +13,7 @@ import json
 from pathlib import Path
 import time
 
+from presentmon import choose_night
 from profile_thread import symbolize
 from run import Session
 
@@ -37,6 +38,7 @@ def main():
     parser.add_argument("--exe", type=Path, required=True)
     for name in ("game-dir", "save-template", "output-root", "read"):
         parser.add_argument(f"--{name}", type=Path)
+    parser.add_argument("--night", action="store_true", help="the same place with Time of day set to Night")
     parser.add_argument("--seconds", type=int, default=8)
     parser.add_argument("--env", action="append", default=[], metavar="KEY=VALUE")
     args = parser.parse_args()
@@ -44,6 +46,8 @@ def main():
     if args.read:
         return summarise(args.read, exe)
     steps = json.loads((Path(__file__).parent / "driving.json").read_text(encoding="utf-8"))["steps"]
+    if args.night:
+        choose_night(steps)
     steps = steps[:next(i for i, step in enumerate(steps) if step["action"] == "wait_player") + 1]
     steps += [{"action": "wait", "seconds": 4},
               {"action": "teleport", "x": 1298.7, "z": 1167.7, "heading": 3.927},
