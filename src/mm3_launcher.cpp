@@ -697,8 +697,7 @@ void options_changed()
 
 /* The Mods tab: one switch per entry of src/mods/mods.c, grouped, each followed by
  * the settings it reads (shown while it is on). The translation corrections are
- * for developers: MM3_MOD_TRANSLATION=0 only. Frame interpolation is too broken
- * to offer: MM3_MOD_INTERP=1 by hand only. */
+ * for developers: MM3_MOD_TRANSLATION=0 only. */
 void add_mod_option(const char *header, int i)
 {
     Option o;
@@ -733,7 +732,7 @@ void add_mod_options()
 {
     static const struct { const char *header; int mods[8]; } groups[] = {
         {"Picture", {MM3_MOD_WIDESCREEN, MM3_MOD_DRAW_DISTANCE, MM3_MOD_SKY, MM3_MOD_FLARE_DEPTH, MM3_MOD_FOV, -1}},
-        {"Frame rate", {MM3_MOD_FRAMERATE, -1}},
+        {"Frame rate", {MM3_MOD_FRAMERATE, MM3_MOD_INTERP, -1}},
         {"Controls", {MM3_MOD_MENU_MOUSE, MM3_MOD_KEYBOARD_DRIVING, -1}},
         {"Gameplay", {MM3_MOD_SKIP_INTRO, MM3_MOD_TIME_LIMITS, MM3_MOD_AI_DIFFICULTY, MM3_MOD_DAMAGE,
                       MM3_MOD_PAUSE_HOLD, -1}},
@@ -771,7 +770,7 @@ void add_mod_options()
     /* A mod added to mods.c but not to a group above still gets its switch. */
     const char *other = "Other";
     for (int i = 0; i < MM3_MOD_COUNT; i++) {
-        bool listed = i == MM3_MOD_TRANSLATION || i == MM3_MOD_INTERP;
+        bool listed = i == MM3_MOD_TRANSLATION;
         for (const auto &g : groups)
             for (int k = 0; g.mods[k] >= 0; k++)
                 listed |= g.mods[k] == i;

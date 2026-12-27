@@ -437,7 +437,7 @@ static uint8_t *ring_reserve(SDL_GPUTransferBuffer *tb, uint8_t **map, uint32_t 
 
 typedef enum { OP_PIPE, OP_VUNI, OP_FUNI, OP_SAMPLERS, OP_DRAWI, OP_DRAW } OpKind;
 typedef struct {
-    uint8_t kind, slot, pin;   /* pin: a kept frame draws it only as the title did (see draw_ub) */
+    uint8_t kind, slot, pin;   /* pin: lamp flares (see draw_ub, lights_blend) */
     uint32_t a, b, c;               /* draw: count, first; uniform: arena offset, size */
     uint32_t vstart, vlen, vcpu;    /* kept frames: a draw's vertex bytes, in the ring and a CPU copy; c their hash */
     SDL_GPUGraphicsPipeline *pipe;
@@ -1924,6 +1924,13 @@ static int bind_targets(const NvD3DState *st, int want_depth, Surface **out,
     } else {
         w = (st->clip_x + st->clip_w) * s_aa_x;
         h = (st->clip_y + st->clip_h) * s_aa_y;
+        /* Samples past the end of a row are not there. A title draws its shadow volumes at half size with 2x2
+         * samples onto the depth buffer of the full-size picture, four pixels for the price of one, and leaves
+         * the clip as it was: taken at its word they went to a buffer of their own and nothing cast a shadow. */
+        if (s_aa_x > 1 && surface_color_bpp(fmt) && st->color_pitch && w * surface_color_bpp(fmt) == st->color_pitch * 2) {
+            w /= 2;
+            h /= s_aa_y;
+        }
     }
     if (!w || !h || w > 4096 || h > 4096)
         return 0;
@@ -3009,8 +3016,8 @@ void nv2a_d3d_draw_ub(const NvD3DState *st, int topology, const NvD3DAttrib attr
     {
         Op *dop = draw_op(OP_DRAWI, ni, first_index);
         /* Lamp flares find out whether they are visible by sampling a mask the title builds each step with a
-         * copy through guest memory, which a kept frame cannot redo: drawn anywhere but where the title drew
-         * them, they miss it and vanish. Frame interpolation draws them as the title did. */
+         * copy through guest memory. Frame interpolation moves them, the marks in the mask and where they look
+         * together (lights_blend). */
         if (dop) dop->pin = (uint8_t)s_draw_pin;
         if (dop && vbytes) {
             dop->c = vhash;
@@ -3421,7 +3428,8 @@ static SDL_GPUTexture *s_ovl_tex;
 static uint32_t s_ovl_w, s_ovl_h;
 static uint32_t s_ovl_serial = 0xFFFFFFFFu;
 static uint64_t s_last_present, s_last_flip;
-static int64_t s_last_present_qpc;     /* the last image the window got */
+static int64_t s_last_present_qpc;     /* when the last image the window got was due (interp_interval), or came */
+static int64_t interp_interval(void);
 static Surface *s_shown;
 
 /* Read a texture back and write it as a 24-bit BMP. */
@@ -3800,7 +3808,12 @@ static int present_kept_image(FlipPacing *pacing)
     }
     if (shown && pacing && s_frame_csv_file) frame_csv_present(qpc());
     s_last_present = SDL_GetTicks();
-    if (shown) s_last_present_qpc = qpc();
+    if (shown) {
+        /* Up to half a frame late counts as on time, or each image's own cost was added to every wait: 54 a
+         * second at a limit of 60. */
+        int64_t at = qpc(), step = interp_interval(), late = at - s_last_present_qpc - step;
+        s_last_present_qpc = late >= 0 && late < step / 2 ? at - late : at;
+    }
     return shown;
 }
 
@@ -3993,13 +4006,21 @@ typedef struct {
 } RecItem;
 
 #define CSET_FLOATS (192 * 4)
+#define FLARE_CAMERA 96                 /* the title's camera: x, y, z, w rows in the constants */
+#define CAMERA_ROWS 16                  /* these and what else goes by the camera: its axes, the fog */
 /* One push of the 192 vertex-program constants: `op` in ops, `cur` in the
  * arena; `adj` in adj[] is what to blend from (the paired set of the frame
  * before, with elements that jumped replaced by this frame's). */
-typedef struct { size_t op, adj; uint32_t cur; uint64_t key, key2; int32_t partner; uint8_t keyed, lerp, paired, pin; } CSet;
+typedef struct { size_t op, adj; uint32_t cur, draw0, ndraw; float bend[CAMERA_ROWS]; uint64_t key[3]; int32_t partner; uint8_t reads[CSET_FLOATS / 4], keyed, lerp, paired, moved, refused; } CSet;
 /* One draw's vertex bytes: `cur` in vmem (a CPU copy), `gpu` in vbuf, `ubc` its layout in the arena; `prev`
  * in vmem the same draw's bytes a frame earlier, when they changed and can be blended. */
-typedef struct { uint64_t key; uint32_t cur, gpu, len, hash, ubc, prev; uint8_t blend; } VDraw;
+typedef struct { uint64_t key; uint32_t cur, gpu, len, hash, ubc, prev; int32_t set; uint8_t blend, pin, same, solid; } VDraw;
+
+/* A thing placed by its draw's fixed attribute values (three rows of a matrix from `row` on), and where it was. */
+typedef struct { uint32_t ubc, row; float was[12]; } Placed;
+/* A draw (`op`) and its pixel constants in the arena; one whose colours differed the frame before: those too. */
+typedef struct { size_t op; uint32_t ps; } SetDraw;
+typedef struct { size_t op; uint32_t ps; PSConsts was; } Shade;
 
 typedef struct {
     RecItem *items; size_t nitems, items_cap;
@@ -4010,6 +4031,9 @@ typedef struct {
     int64_t dv, di;                     /* kept offset - ring offset, this command buffer */
     int vfresh, ifresh;
     CSet *sets; size_t nsets, sets_cap;
+    Placed *placed; size_t nplaced, placed_cap;     /* in the order they are drawn */
+    SetDraw *draws; size_t ndraws, draws_cap;       /* those of each set together */
+    Shade *shades; size_t nshades, shades_cap;      /* in the order they are drawn */
     float *adj; size_t adj_cap;
     Surface final;                      /* the flipped surface, its texture a snapshot */
     int valid, bad, cut;                /* cut: the camera cut to it (rec_pair): nothing blends */
@@ -4028,10 +4052,20 @@ static unsigned s_why[8];
 #define WHY(i) (s_why[i]++)
 static int s_rec_w, s_rec_last = -1, s_rec_act = -1, s_rec_pend = -1;
 static int64_t s_flip_lat;              /* how long after its step began a frame flips, peak held */
+static int64_t s_late_avg;              /* how long after it was due a step begins, a running average */
 static int64_t s_flip_avg;              /* the same, a running average (interp_budget) */
 /* What a frame in between costs, on average: a whole frame drawn again, at the render scale and MSAA. */
 static int64_t s_interp_cost;
 static int64_t s_moment;                /* the last moment shown: frames never go back */
+static int64_t s_flip_moment;           /* when the step of the title's newest frame began */
+static int64_t s_interp_shown;          /* when the window last got a frame in between */
+
+/* No pair to show for a moment (a step not kept): the last image stays up. The title's newest frame shown
+ * instead is a step ahead, and the next frame in between went back: a jump forth and back at every late step. */
+static int interp_holding(void)
+{
+    return s_interp_shown && qpc() - s_interp_shown < qpf() / 8;
+}
 static uint32_t s_rec_vwant = 16u << 20, s_rec_iwant = 8u << 20;
 
 static void *rec_grow(void *p, size_t *cap, size_t need, size_t elem)
@@ -4051,7 +4085,6 @@ static void rec_invalidate(void)
     for (i = 0; i < REC_N; i++) s_rec[i].valid = 0;
     s_rec[s_rec_w].bad = 1;
     s_rec_last = s_rec_act = s_rec_pend = -1;
-    s_moment = 0;
 }
 
 /* Room for a draw's vertex bytes in the kept frame's CPU copy; NULL if there is none. */
@@ -4229,7 +4262,7 @@ static void rec_begin(void)
         if (s_rec_act >= 0) rec_invalidate();
         s_rec_live = 0;
     }
-    {   /* Behind (the next step is due already: catching up after a load): the frame is not kept. Nothing is
+    {   /* Behind (a whole step and more: catching up after a load): the frame is not kept. Nothing is
          * shown until the title catches up (interp_budget), and keeping one (every target copied, its draws
          * paired) slowed the catch-up steps: a race start dropped more time and played out differently. */
         int64_t tick, step;
@@ -4237,7 +4270,7 @@ static void rec_begin(void)
         tick = s_tick_qpc;
         step = s_step_qpc;
         SDL_UnlockSpinlock(&s_tick_lock);
-        if (s_rec_live && step && qpc() >= tick + step) s_rec_live = 0;
+        if (s_rec_live && step && qpc() >= tick + 2 * step) s_rec_live = 0;
     }
     {   /* Nor for a second after a hitch (a flip more than 133 ms after the one before: a load). The title is
          * about to catch up, and keeping the first frames of a new scene (every target copied, its draws
@@ -4283,15 +4316,91 @@ static uint64_t fnv(uint64_t h, const void *data, size_t bytes)
     return h;
 }
 
+/* Of four floats by their bits, eight bytes at a time. */
+static uint64_t fnv32x4(const float *v)
+{
+    uint64_t a[2];
+    memcpy(a, v, 16);
+    a[0] = (a[0] ^ (a[1] * 0x9E3779B97F4A7C15ull)) * 0xD6E8FEB86659FD93ull;
+    return (a[0] ^ a[0] >> 32) * 0xD6E8FEB86659FD93ull;
+}
+
+#define IS_CONST(mux) (((mux) & 3) != 1 && ((mux) & 3) != 2)
+/* What the address register holds after the ARL at slot, over the draw's vertices: marked in at0[]. Worked out for
+ * one byte of the vertex times a constant (which of the parts' matrices a vertex takes); 0 if it is anything else. */
+static int program_a0(const uint32_t (*prog)[4], uint32_t start, uint32_t slot, const float *consts,
+                      const UbConsts *u, const Op *o, const uint8_t *verts, uint8_t at0[CSET_FLOATS / 4])
+{
+    const uint32_t *ins = prog[slot];
+    uint32_t reg = ins[2] >> 28, comp = (ins[1] >> 6) & 3, in, swz_v, swz_c, k, at;
+    float scale;
+    if (((ins[2] >> 26) & 3) != 1 || (ins[1] >> 8 & 1) || !verts) return 0;
+    for (;;) {                                                  /* what last wrote its operand */
+        uint32_t mac, ilu;
+        if (slot-- == start) return 0;
+        ins = prog[slot];
+        mac = (ins[1] >> 21) & 15; ilu = (ins[1] >> 25) & 7;
+        if (ilu && (mac ? 1 : (ins[3] >> 20) & 15) == reg && (ins[3] >> 16 & 8 >> comp)) return 0;
+        if (!mac || ((ins[3] >> 20) & 15) != reg || !(ins[3] >> 24 & 8 >> comp)) continue;
+        if (mac != 2 || (ins[1] >> 8 & 1) || (ins[2] >> 25 & 1) || (ins[3] >> 1 & 1)) return 0;
+        break;
+    }
+    if (((ins[2] >> 26) & 3) == 2 && IS_CONST(ins[2] >> 11)) { swz_v = ins[1]; swz_c = ins[2] >> 17; }
+    else if (((ins[2] >> 11) & 3) == 2 && IS_CONST(ins[2] >> 26)) { swz_v = ins[2] >> 17; swz_c = ins[1]; }
+    else return 0;
+    in = (ins[1] >> 9) & 15;
+    k = (ins[1] >> 13) & 255;
+    if (k >= CSET_FLOATS / 4) return 0;
+    scale = consts[4 * k + (swz_c >> (6 - 2 * comp) & 3)] / 255.0f;
+    k = swz_v >> (6 - 2 * comp) & 3;
+    if (!u->at[in][1] || (u->at[in][2] != 0 && u->at[in][2] != 4)) return 0;    /* a colour or bytes */
+    if (u->at[in][2] == 0 && k < 3) k = 2 - k;                                  /* a colour is stored b, g, r, a */
+    memset(at0, 0, CSET_FLOATS / 4);
+    for (at = u->at[in][0] - o->vstart + k; at < o->vlen; at += u->at[in][1]) {
+        float a = floorf((float)verts[at] * scale + 0.001f);
+        if (a >= 0 && a < CSET_FLOATS / 4) at0[(int)a] = 1;
+    }
+    return 1;
+}
+
+/* Marks in reads[] the constants a draw uses: of each instruction's one constant, if an operand its operations take
+ * is it (nv2a_vertex.hlsl). By address register, the ones its vertices lead to, or that and all after. The rest of
+ * the 192 are leftovers of what was drawn before: a car whose own did not change looked like another object when
+ * the car drawn before it was another one, and was shown a step ahead, away from its brake lights and wheels. */
+static void program_reads(const Rec *r, const Op *prog_op, const UbConsts *u, const Op *o, CSet *c)
+{
+    const uint32_t (*prog)[4] = (const uint32_t (*)[4])(r->arena + prog_op->a);
+    const float *consts = (const float *)(r->arena + c->cur);
+    uint8_t at0[CSET_FLOATS / 4] = { 1 };
+    uint32_t slot, k;
+    int known = 1;
+    for (slot = u->info[0]; slot < NV_VSH_SLOTS; slot++) {
+        const uint32_t *ins = prog[slot];
+        uint32_t mac = (ins[1] >> 21) & 15, ilu = (ins[1] >> 25) & 7, n = (ins[1] >> 13) & 255;
+        int a = mac != 0, b = mac == 2 || (mac >= 4 && mac <= 12), d = ilu || mac == 3 || mac == 4;
+        if ((a && IS_CONST(ins[2] >> 26)) || (b && IS_CONST(ins[2] >> 11)) || (d && IS_CONST(ins[3] >> 28))) {
+            int by_a0 = ins[3] >> 1 & 1;
+            if (n >= CSET_FLOATS / 4) n = 0;
+            if (!by_a0) c->reads[n] = 1;
+            else for (k = n; k < CSET_FLOATS / 4; k++) c->reads[k] |= !known || at0[k - n];
+        }
+        if (mac == 13) known = program_a0(prog, u->info[0], slot, consts, u, o, o->vlen ? r->vmem + o->vcpu : NULL, at0);
+        if (ins[3] & 1) break;
+    }
+}
+#undef IS_CONST
+
 /* Every push of vertex-program constants in the frame, with a key for what its first draw draws: the
  * pipeline, the textures, the vertex layout, the index count and the target. Not the program or the
  * constants themselves: those are what changes. */
 static void rec_sets(Rec *r)
 {
     size_t n, i;
+    uint32_t ps = 0;            /* the arena starts with other things: 0 is none */
+    r->ndraws = 0;
     for (n = 0; n < r->nitems; n++) {
         const RecItem *it = &r->items[n];
-        const Op *samp = NULL, *ubc = NULL, *pipe = NULL;
+        const Op *samp = NULL, *ubc = NULL, *pipe = NULL, *prog = NULL;
         size_t open = (size_t)-1, last = (size_t)-1;   /* last: the set the next draws use */
         int ub = 0;
         if (it->kind != R_PASS) continue;
@@ -4300,6 +4409,7 @@ static void rec_sets(Rec *r)
             if (o->kind == OP_PIPE) { ub = o->a != 0; pipe = o; }
             else if (o->kind == OP_SAMPLERS) samp = o;
             else if (o->kind == OP_VUNI && ub && o->slot == 0 && o->b == sizeof(UbConsts)) ubc = o;
+            else if (o->kind == OP_VUNI && ub && o->slot == 2 && o->b == NV_VSH_SLOTS * 16) prog = o;
             else if (o->kind == OP_VUNI && ub && o->slot == 3 && o->b == CSET_FLOATS * 4) {
                 void *g = rec_grow(r->sets, &r->sets_cap, r->nsets + 1, sizeof *r->sets);
                 if (!g) { r->bad = 1; return; }
@@ -4308,10 +4418,25 @@ static void rec_sets(Rec *r)
                 memset(&r->sets[open], 0, sizeof *r->sets);
                 r->sets[open].op = it->op0 + i;
                 r->sets[open].cur = o->a;
+                r->sets[open].draw0 = (uint32_t)r->ndraws;
             }
-            if (o->kind == OP_DRAWI && o->pin && last != (size_t)-1) r->sets[last].pin = 1;
+            if (o->kind == OP_FUNI && ub && o->slot == 1 && o->b == sizeof(PSConsts)) ps = o->a;
+            if (o->kind == OP_DRAWI && ub && last != (size_t)-1 && ps) {
+                void *g = rec_grow(r->draws, &r->draws_cap, r->ndraws + 1, sizeof *r->draws);
+                if (!g) { r->bad = 1; return; }
+                r->draws = (SetDraw *)g;
+                r->draws[r->ndraws].op = it->op0 + i;
+                r->draws[r->ndraws++].ps = ps;
+                r->sets[last].ndraw++;
+            }
+            if (o->kind == OP_DRAWI && ub && last != (size_t)-1) {
+                const UbConsts *u = ubc ? (const UbConsts *)(r->arena + ubc->a) : NULL;
+                if (!prog || !u) memset(r->sets[last].reads, 1, CSET_FLOATS / 4);
+                else if (u->info[1]) program_reads(r, prog, u, o, &r->sets[last]);
+                memset(r->sets[last].reads + FLARE_CAMERA, 1, 4);       /* lights_blend looks there */
+            }
             if (o->kind == OP_DRAWI && ub && open != (size_t)-1) {
-                uint64_t h = 0xCBF29CE484222325ull;
+                uint64_t h = 0xCBF29CE484222325ull, layout = h;
                 h = fnv(h, &it->color, sizeof it->color);
                 if (pipe) h = fnv(h, &pipe->pipe, sizeof pipe->pipe);
                 if (samp) {
@@ -4322,14 +4447,15 @@ static void rec_sets(Rec *r)
                 if (ubc) {
                     const UbConsts *u = (const UbConsts *)(r->arena + ubc->a);
                     uint32_t k;
-                    for (k = 0; k < 16; k++) h = fnv(h, &u->at[k][1], 12);
+                    for (k = 0; k < 16; k++) { h = fnv(h, &u->at[k][1], 12); layout = fnv(layout, &u->at[k][1], 12); }
                 }
-                r->sets[open].key2 = h;                 /* without the count: geometry culled differently */
-                r->sets[open].key = fnv(h, &o->a, sizeof o->a);
+                r->sets[open].key[0] = fnv(h, &o->a, sizeof o->a);
+                r->sets[open].key[1] = h;               /* without the count: geometry culled differently */
+                r->sets[open].key[2] = fnv(layout, &o->a, sizeof o->a);     /* drawn with other textures: a car's all change at once */
                 r->sets[open].keyed = 1;
                 open = (size_t)-1;
             }
-            if (o->kind == OP_DRAWI && ub && o->vlen && ubc && !o->pin) {
+            if (o->kind == OP_DRAWI && ub && o->vlen && ubc) {
                 const UbConsts *u = (const UbConsts *)(r->arena + ubc->a);
                 uint64_t h = 0x84222325CBF29CE4ull;
                 VDraw *v;
@@ -4358,16 +4484,19 @@ static void rec_sets(Rec *r)
                 v->len = o->vlen;
                 v->hash = o->c;
                 v->ubc = ubc->a;
+                v->set = (int32_t)last;
+                v->pin = o->pin;
             }
         }
     }
 }
 
 static const Rec *s_sort_rec;
+static int s_sort_pass;     /* by which of their keys */
 static int set_cmp(const void *a, const void *b)
 {
     uint32_t x = *(const uint32_t *)a, y = *(const uint32_t *)b;
-    uint64_t kx = s_sort_rec->sets[x].key, ky = s_sort_rec->sets[y].key;
+    uint64_t kx = s_sort_rec->sets[x].key[s_sort_pass], ky = s_sort_rec->sets[y].key[s_sort_pass];
     return kx < ky ? -1 : kx > ky ? 1 : x < y ? -1 : x > y;
 }
 
@@ -4385,10 +4514,119 @@ static uint32_t *set_order(const Rec *r, uint32_t **keep, size_t *cap, size_t *c
     return *keep;
 }
 
-/* How many sets each register jumped in this frame (rec_pair's cut test). */
-static uint32_t s_reg_jumps[CSET_FLOATS / 4];
+/* How many sets each register jumped in to the same value this frame, less those with another (rec_pair's cut
+ * test): the camera's jumps alike in all of them, the places of different things paired by mistake do not. */
+static int32_t s_reg_jumps[CSET_FLOATS / 4];
 static float s_cut_prev[CSET_FLOATS / 4][4], s_cut_cur[CSET_FLOATS / 4][4];   /* diagnostic: a jump's values */
 static uint8_t s_cut_part[CSET_FLOATS / 4];
+
+static int row_unit(const float *row)
+{
+    return fabsf(row[0] * row[0] + row[1] * row[1] + row[2] * row[2] - 1.0f) < 0.1f;
+}
+
+/* The point rows a, b and c (planes: x, y, z, offset) put at zero; 0 if they are too nearly parallel to say. */
+static int rows_centre(const float *a, const float *b, const float *c, float out[3])
+{
+    double bc[3], ca[3], ab[3], det, size;
+    int k;
+#define CROSS(o, u, v) for (k = 0; k < 3; k++) o[k] = (double)u[(k + 1) % 3] * v[(k + 2) % 3] - (double)u[(k + 2) % 3] * v[(k + 1) % 3]
+    CROSS(bc, b, c); CROSS(ca, c, a); CROSS(ab, a, b);
+#undef CROSS
+    det = a[0] * bc[0] + a[1] * bc[1] + a[2] * bc[2];
+    size = sqrt(((double)a[0] * a[0] + (double)a[1] * a[1] + (double)a[2] * a[2]) * (bc[0] * bc[0] + bc[1] * bc[1] + bc[2] * bc[2]));
+    if (!(fabs(det) > 0.1 * size) || !(size > 0)) return 0;
+    for (k = 0; k < 3; k++) out[k] = (float)(-(a[3] * bc[k] + b[3] * ca[k] + c[3] * ab[k]) / det);
+    return 1;
+}
+
+/* Whether the view register e is a row of stayed within 10 units between two frames' constants: its centre, from
+ * that row and two of its neighbours. Far from the world's origin the offset alone does not say: a camera
+ * knocked round by two degrees moved it by a hundred times its size, and the step was taken for a cut. */
+static int view_near(const float *cur, const float *was, int e)
+{
+    int i, j, k;
+    for (i = e - 12; i <= e + 12; i += 4)
+        for (j = i + 4; j <= e + 12; j += 4) {
+            float a[3], b[3], d = 0;
+            if (i < 0 || i == e || j == e || j >= CSET_FLOATS) continue;
+            if (!rows_centre(cur + e, cur + i, cur + j, a) || !rows_centre(was + e, was + i, was + j, b)) continue;
+            for (k = 0; k < 3; k++) d += (a[k] - b[k]) * (a[k] - b[k]);
+            return d <= 100.0f;
+        }
+    return 0;
+}
+
+/* Not a place: a colour, a direction, a strength; or a joint of a body, whose w goes with its turn. */
+static int row_small(const float *row)
+{
+    return fabsf(row[0]) <= 2.5f && fabsf(row[1]) <= 2.5f && fabsf(row[2]) <= 2.5f && fabsf(row[3]) <= 2.5f;
+}
+
+/* What a row says of a place: 1, a scale along one axis and the place on it in w (an unturned model's matrix; the
+ * camera's and a turned one's have more); 2, a point in xyz (w nothing; not a unit or a projection's row); 0, none. */
+static int row_place(const float *row)
+{
+    float l = row[0] * row[0] + row[1] * row[1] + row[2] * row[2];
+    if ((row[0] != 0.0f) + (row[1] != 0.0f) + (row[2] != 0.0f) == 1) return 1;
+    return l > 4.0f && l < 1.0e10f && fabsf(row[3]) <= 1.0f ? 2 : 0;
+}
+
+/* Three rows of right angles: a turned thing's matrix. */
+static int rows_turn(const float *a)
+{
+    const float *b = a + 4, *c = b + 4;
+    float x = a[1] * b[2] - a[2] * b[1], y = a[2] * b[0] - a[0] * b[2], z = a[0] * b[1] - a[1] * b[0];
+    return row_unit(a) && row_unit(b) && row_unit(c) && fabsf(x * c[0] + y * c[1] + z * c[2]) >= 0.95f;
+}
+
+/* Whether the matrix of rows a (b the frame before, v0 the one before that if known) stands elsewhere than its
+ * thing can have come to in a step: another car of the model, a length or more away. Blended, it flashed up
+ * between the two. The place is w; of a view's matrix it is the centre, and the nearer of the two counts. */
+static int turned_elsewhere(const float *a, const float *b, const float *v0)
+{
+    float d = 0, l = 0, p[3], q[3];
+    int k;
+    for (k = 0; k < 3; k++) {
+        float v = v0 ? b[4 * k + 3] - v0[4 * k + 3] : 0.0f, off = a[4 * k + 3] - b[4 * k + 3] - v;
+        d += off * off;
+        l += v * v;
+    }
+    if (d <= (l > 0 ? 6.25f + 0.25f * l : 16.0f)) return 0;
+    if (!rows_centre(a, a + 4, a + 8, p) || !rows_centre(b, b + 4, b + 8, q)) return 1;
+    for (d = 0, k = 0; k < 3; k++) d += (p[k] - q[k]) * (p[k] - q[k]);
+    return d > 100.0f;
+}
+
+/* Marks the rows that put something more than 10 units from where it was heading, by its move the step before (from
+ * `before`, if known): not a thing that moved but the next of its kind. A tile of ground come into view as another
+ * went out of it was drawn between the two places, over the road and the car's wheels. The rows beside one such are
+ * the same thing's, however little they changed. */
+static void other_place(const float *cur, const float *was, const float *before, const uint8_t *reads,
+                        uint8_t other[CSET_FLOATS / 4])
+{
+    int k, n, c;
+    memset(other, 0, CSET_FLOATS / 4);
+    for (k = 0; k < CSET_FLOATS / 4; k++) {
+        const float *a = cur + 4 * k, *b = was + 4 * k;
+        int kind = row_place(a);
+        float d = 0, l = 0;
+        if (!reads[k] || !kind || row_place(b) != kind) continue;
+        for (c = kind == 1 ? 3 : 0; c < (kind == 1 ? 4 : 3); c++) {
+            float v = before ? b[c] - before[4 * k + c] : 0.0f, off = a[c] - b[c] - v;
+            d += off * off;
+            l += v * v;
+        }
+        if (sqrtf(d) <= 10.0f + 0.5f * sqrtf(l)) continue;
+        for (n = k < 2 ? 0 : k - 2; n <= k + 2 && n < CSET_FLOATS / 4; n++)
+            if (row_place(cur + 4 * n) == kind) other[n] = 1;
+    }
+    for (k = 0; k + 2 < CSET_FLOATS / 4; k++) {
+        if (!reads[k] || !rows_turn(cur + 4 * k) || !rows_turn(was + 4 * k)) continue;
+        if (turned_elsewhere(cur + 4 * k, was + 4 * k, before ? before + 4 * k : NULL)) memset(other + k, 1, 3);
+        k += 2;
+    }
+}
 
 /* Blend set c (this frame's constants `cur`) from its partner `best` (set bs of the frame before). */
 static void pair_set(Rec *r, const Rec *p, size_t ci, const float *best, const CSet *bs, size_t *moved, size_t *refused)
@@ -4396,8 +4634,8 @@ static void pair_set(Rec *r, const Rec *p, size_t ci, const float *best, const C
     CSet *c = &r->sets[ci];
     const float *cur = (const float *)(r->arena + c->cur), *before = NULL;
     float *adj = r->adj + ci * CSET_FLOATS;
-    int e, k, jumps = 0, differs = 0;
-    uint8_t snap[CSET_FLOATS / 4], turn[CSET_FLOATS / 4];
+    int e, k, jumps = 0, differs = 0, snaps = 0;
+    uint8_t snap[CSET_FLOATS / 4], turn[CSET_FLOATS / 4], other[CSET_FLOATS / 4];
     r->stat_paired++;
     c->paired = 1;
     c->partner = (int32_t)(bs - p->sets);
@@ -4405,6 +4643,7 @@ static void pair_set(Rec *r, const Rec *p, size_t ci, const float *best, const C
      * did not change). */
     if (bs->lerp) before = p->adj + bs->adj;
     else if (bs->paired) before = best;
+    other_place(cur, best, before, c->reads, other);
     /* By register: one with an element that jumped (a phase that wrapped, a counter, a new object in the slot)
      * takes this frame's value whole; the rest of the set still moves. A change counts as a jump when it is
      * large for the value and, where the step before is known, far larger than the change then: geometry
@@ -4417,12 +4656,15 @@ static void pair_set(Rec *r, const Rec *p, size_t ci, const float *best, const C
         /* A register of whole 64ths in both frames that changed holds a choice, not a place: a particle's cell
          * in its texture atlas (0, 0.125, 0.375...). Blended, the sprite swept across the cells between. */
         int whole = 1, changed = 0;
+        /* What the frame before's draw did not look at is some other thing's leavings: the first dent in a car is drawn
+         * by a grid of points, and blended from a pedestrian's bones it bent the windows in for an image. */
+        if (!c->reads[e / 4] || !bs->reads[e / 4] || (!other[e / 4] && !memcmp(cur + e, best + e, 16))) { memcpy(adj + e, cur + e, 16); snap[e / 4] = 0; continue; }
         for (g = 0; g < 4; g++) {
             float a = cur[e + g] * 64.0f, b = best[e + g] * 64.0f;
             whole &= fabsf(a) <= 4096.0f && fabsf(b) <= 4096.0f && a == floorf(a) && b == floorf(b);
             changed |= cur[e + g] != best[e + g];
         }
-        if (whole && changed) jump[0] = jump[1] = 1;
+        if ((whole && changed) || other[e / 4]) jump[0] = jump[1] = 1;
         /* A long row (a projection's, scaled to the screen: 27000 and more) turning moves an element near zero
          * by more than its own size (-300 to 200) without being anything but a turn; every set shares the
          * camera's, so a fast turn was taken for a cut and the whole pair shown without blending (a full step's
@@ -4440,7 +4682,7 @@ static void pair_set(Rec *r, const Rec *p, size_t ci, const float *best, const C
             if (jump[g == 3] || (g < 3 && long_turn)) continue;
             /* Its w is a plane's offset in the row's own units: w / length is a distance in the world. Moving the
              * camera a third of a unit took the projection's w from 16349 to 951, ten times its new size. */
-            if (g == 3 && long_turn && fabsf(d) <= 10.0f * sqrtf(row_l)) continue;
+            if (g == 3 && long_turn && (fabsf(d) <= 10.0f * sqrtf(row_l) || view_near(cur, best, e))) continue;
             if (before && fabsf(d) <= 3.0f * fabsf(best[e + g] - before[e + g]) + lim) continue;
             if (!(fabsf(d) <= lim)) jump[g == 3] = 1;
         }
@@ -4458,8 +4700,9 @@ static void pair_set(Rec *r, const Rec *p, size_t ci, const float *best, const C
                        fabsf(b[0] * b[0] + b[1] * b[1] + b[2] * b[2] - 1.0f) < 0.1f;
             if (!spin) {
                 jumps += jump[0] || jump[1];
-                s_reg_jumps[e / 4] += jump[0] || jump[1];
-                if (jump[0] || jump[1]) {
+                if ((jump[0] || jump[1]) && s_reg_jumps[e / 4] && memcmp(s_cut_cur[e / 4], cur + e, 16)) s_reg_jumps[e / 4]--;
+                else if (jump[0] || jump[1]) {
+                    s_reg_jumps[e / 4]++;
                     memcpy(s_cut_prev[e / 4], best + e, 16); memcpy(s_cut_cur[e / 4], cur + e, 16);
                     s_cut_part[e / 4] = (uint8_t)(jump[0] | jump[1] << 1);
                 }
@@ -4468,24 +4711,33 @@ static void pair_set(Rec *r, const Rec *p, size_t ci, const float *best, const C
     }
     /* Rotation rows (xyz a unit vector in both frames: a wheel's or bone's matrix) are taken whole from one frame:
      * one that turned more than ~35 degrees snaps (blended, a wheel spinning 110 degrees a step shrank to half
-     * its size), and a snap spreads to the rows beside it. Snapped alone, one row of a wheel's matrix came from
+     * its size), and with it the other rows of its matrix, not those of the next one: a car's stands right before
+     * its wheels', and took the newer frame's turn at the older one's place. Snapped alone, one row of a wheel's matrix came from
      * the new step and the others from the old: the wheel squashed or vanished at the start of every pair. w
      * (the position) still blends, so the wheels stay with the body. Not counted as jumps. */
     for (k = 0; k < CSET_FLOATS / 4; k++) {
         const float *a = best + 4 * k, *b = cur + 4 * k;
+        turn[k] = 0;
+        if (!c->reads[k] || !memcmp(a, b, 12)) continue;
         float la = a[0] * a[0] + a[1] * a[1] + a[2] * a[2], lb = b[0] * b[0] + b[1] * b[1] + b[2] * b[2];
         turn[k] = (a[0] != b[0] || a[1] != b[1] || a[2] != b[2]) && fabsf(la - 1.0f) < 0.1f && fabsf(lb - 1.0f) < 0.1f;
         if (turn[k] && a[0] * b[0] + a[1] * b[1] + a[2] * b[2] < 0.82f) snap[k] = 1;
+        snaps |= snap[k] && turn[k];
     }
-    for (k = 1; k < CSET_FLOATS / 4; k++) if (snap[k - 1] && turn[k - 1] && turn[k]) snap[k] = 1;
-    for (k = CSET_FLOATS / 4 - 2; k >= 0; k--) if (snap[k + 1] && turn[k + 1] && turn[k]) snap[k] = 1;
+    for (k = 0; k + 2 < CSET_FLOATS / 4 && snaps; k++) {
+        if (!rows_turn(cur + 4 * k)) continue;
+        if ((snap[k] && turn[k]) || (snap[k + 1] && turn[k + 1]) || (snap[k + 2] && turn[k + 2]))
+            for (e = 0; e < 3; e++) snap[k + e] |= turn[k + e];
+        k += 2;     /* three of right angles are one matrix; the next may be aligned with it */
+    }
     differs = 0;
     for (e = 0; e < CSET_FLOATS; e++) {
-        if (e % 4 != 3 && snap[e / 4]) adj[e] = cur[e];
+        if (snap[e / 4] && (e % 4 != 3 || (row_small(cur + e - 3) && row_small(best + e - 3)))) adj[e] = cur[e];
         differs |= adj[e] != cur[e];
     }
     if (!differs && !jumps) return;
     ++*moved;
+    c->moved = 1;
     /* Many registers jumped: the partner is another object (a pedestrian's bones paired with another's), and
      * blending the rest drew something neither frame has. The set is drawn as this frame has it. A few (a
      * wheel's spin wrapping) are still motion. */
@@ -4514,43 +4766,187 @@ static uint8_t *s_taken;     /* while set: the frame before's sets already someo
  * wheels for each other (one draw each, same mesh: a wheel's spin outweighs a wheelbase), so a tyre was blended
  * toward the next wheel's place, inside the body. Nearness still wins for objects that swapped places in the
  * order (people of one model). */
+/* How far apart two sets are in the constants read, or at least `most`. */
+static float sets_distance(const float *a, const float *b, const uint8_t *reads, float most)
+{
+    float d = 0;
+    int e;
+    for (e = 0; e < CSET_FLOATS && d < most; e += 4)
+        if (reads[e / 4] && memcmp(a + e, b + e, 16))
+            d += const_distance(a[e], b[e]) + const_distance(a[e + 1], b[e + 1]) +
+                 const_distance(a[e + 2], b[e + 2]) + const_distance(a[e + 3], b[e + 3]);
+    return d;
+}
+
 static const float *nearest_set(const Rec *r, const Rec *p, size_t ci, const uint32_t *cand, size_t n,
                                 size_t rank, const CSet **bs)
 {
     const float *cur = (const float *)(r->arena + r->sets[ci].cur), *best = NULL;
+    const uint8_t *reads = r->sets[ci].reads;
     float beat = 3.0e38f;
     size_t q;
-    int e;
     if (rank < n && !(s_taken && s_taken[cand[rank]])) {
         const float *prev = (const float *)(p->arena + p->sets[cand[rank]].cur);
-        float d = 0;
-        for (e = 0; e < CSET_FLOATS; e++) d += const_distance(cur[e], prev[e]);
-        best = prev; beat = 0.5f * d; *bs = &p->sets[cand[rank]];
+        best = prev; beat = 0.5f * sets_distance(cur, prev, reads, 3.0e38f); *bs = &p->sets[cand[rank]];
     }
     for (q = 0; q < n; q++) {
         const float *prev = (const float *)(p->arena + p->sets[cand[q]].cur);
-        float d = 0;
+        float d;
         if (q == rank || (s_taken && s_taken[cand[q]])) continue;
-        for (e = 0; e < CSET_FLOATS && d < beat; e++)
-            d += const_distance(cur[e], prev[e]);
+        d = sets_distance(cur, prev, reads, beat);
         if (d < beat) { beat = d; best = prev; *bs = &p->sets[cand[q]]; }
     }
     return best;
 }
 
-static int set_cmp2(const void *a, const void *b)
+/* What each register value of this frame was a frame earlier, by majority over the paired sets. The camera's rows,
+ * or a car's, are the same value in every set that uses them, so they moved the same way in all of them: a set
+ * whose own pairing failed or guessed wrong takes them from the others. One set draws many things (every tree, a
+ * street of fronts); left as the new frame has it, they all stood a step ahead of the road. */
+typedef struct { float cur[4], prev[2][4]; int32_t lead[2]; } RowWas;     /* [1]: by sets not blended themselves */
+#define ROWS 16384
+static RowWas *row_find(RowWas *rows, const float *cur, int add)
 {
-    uint32_t x = *(const uint32_t *)a, y = *(const uint32_t *)b;
-    uint64_t kx = s_sort_rec->sets[x].key2, ky = s_sort_rec->sets[y].key2;
-    return kx < ky ? -1 : kx > ky ? 1 : x < y ? -1 : x > y;
+    uint32_t h = (uint32_t)(fnv32x4(cur) >> 48) & (ROWS - 1), n;
+    for (n = 0; n < 32; n++, h = (h + 1) & (ROWS - 1)) {
+        int used = rows[h].lead[0] || rows[h].lead[1];
+        if (!used && !add) return NULL;
+        if (!used) { memcpy(rows[h].cur, cur, 16); return &rows[h]; }
+        if (!memcmp(rows[h].cur, cur, 16)) return &rows[h];
+    }
+    return NULL;
+}
+
+#define PAIR_WINDOW 24
+#define BODY_WINDOW 96          /* a car's windows are drawn after all its other parts, and those of the cars around */
+/* row_find, looking first at the one found last for this register: most sets hold the same as the set before. */
+static RowWas *row_near(RowWas *rows, RowWas **near_, const float *cur, int add)
+{
+    if (!*near_ || memcmp((*near_)->cur, cur, 16)) *near_ = row_find(rows, cur, add);
+    return *near_;
+}
+
+/* A refused set's part with a place of its own (a car's wing, a mudflap, a wheel) has nobody to agree with. Drawn
+ * near a set whose move is known, close to it, and moved as far, it is part of the same thing. Turned as that is
+ * in both frames it is taken whole; else (a wheel) it keeps this frame's turn. */
+static void rows_follow(Rec *r, const Rec *p, RowWas *rows)
+{
+    size_t n, m;
+    int e;
+    for (n = 0; n < r->nsets; n++) {
+        const CSet *c = &r->sets[n];
+        const float *cur = (const float *)(r->arena + c->cur), *raw;
+        float *adj = r->adj + n * CSET_FLOATS;
+        if (!c->paired || !c->refused) continue;
+        raw = (const float *)(p->arena + p->sets[c->partner].cur);
+        for (e = 0; e < CSET_FLOATS; e += 4) {
+            float d = cur[e + 3] - raw[e + 3];
+            int with = 0;       /* 1: goes with another; 2: and turned as it did */
+            if (!c->reads[e / 4]) continue;
+            if (memcmp(adj + e, cur + e, 16) || !memcmp(raw + e, cur + e, 16) || !row_unit(cur + e) || !row_unit(raw + e) ||
+                (row_small(cur + e) && row_small(raw + e)))     /* a person's arm bent the wrong way */
+                continue;
+            for (m = n > BODY_WINDOW ? n - BODY_WINDOW : 0; m < r->nsets && m <= n + BODY_WINDOW && with < 2; m++) {
+                const float *b = (const float *)(r->arena + r->sets[m].cur) + e, *was = r->adj + m * CSET_FLOATS + e;
+                if (!r->sets[m].reads[e / 4] || !row_unit(b) || !memcmp(b, was, 16)) continue;
+                if (!(fabsf(b[3] - cur[e + 3]) < 3.0f) || !(fabsf(b[3] - was[3] - d) < 0.3f)) continue;
+                if (!memcmp(b, cur + e, 12) && !memcmp(was, raw + e, 12)) with = 2;
+                else if (m + PAIR_WINDOW >= n && m <= n + PAIR_WINDOW) with = 1;
+            }
+            if (with) {
+                RowWas *w = row_find(rows, cur + e, 1);
+                if (with == 2) memcpy(adj + e, raw + e, 12);
+                adj[e + 3] = raw[e + 3];
+                if (w && !w->lead[0]) { memcpy(w->prev[0], adj + e, 16); w->lead[0] = 1; }
+            }
+        }
+    }
+}
+
+static void rows_agree(Rec *r, const Rec *p)
+{
+    static RowWas *rows;
+    static const float zero[4];
+    RowWas *near_[CSET_FLOATS / 4] = { 0 };
+    size_t n;
+    int e, pass;
+    if (!rows && !(rows = (RowWas *)malloc(ROWS * sizeof *rows))) return;
+    memset(rows, 0, ROWS * sizeof *rows);
+    for (n = 0; n < r->nsets; n++) {
+        const CSet *c = &r->sets[n];
+        const float *cur = (const float *)(r->arena + c->cur);
+        const float *was, *raw;
+        /* A set refused for what else jumped in it (a car's holds its wheels, and leftovers of other things) may
+         * still have its own rows right. One alone may be another object; where three agree it is the same one. */
+        int weak = !c->lerp && c->moved;
+        if (!c->paired) continue;
+        was = c->moved ? r->adj + n * CSET_FLOATS : cur;
+        raw = (const float *)(p->arena + p->sets[c->partner].cur);
+        for (e = 0; e < CSET_FLOATS; e += 4) {
+            RowWas *w;
+            if (!c->reads[e / 4]) continue;
+            /* A row that jumped (taken as it is now, though its partner's differs) does not say it stood still. */
+            if (!memcmp(cur + e, was + e, 16) && memcmp(cur + e, raw + e, 16)) continue;
+            if (!memcmp(cur + e, zero, 16) || !(w = row_near(rows, &near_[e / 4], cur + e, 1))) continue;
+            if (!w->lead[weak]) { memcpy(w->prev[weak], was + e, 16); w->lead[weak] = 1; }
+            else if (!memcmp(w->prev[weak], was + e, 16)) w->lead[weak]++;
+            else if (--w->lead[weak] == 0) { memcpy(w->prev[weak], was + e, 16); w->lead[weak] = 1; }
+        }
+    }
+    for (n = 0; n < r->nsets; n++) r->sets[n].refused = r->sets[n].moved && !r->sets[n].lerp;
+    for (pass = 0; pass < 2; pass++) {      /* again: the first says how the bodies of rows_follow's parts moved */
+        if (pass) rows_follow(r, p, rows);
+        for (n = 0; n < r->nsets; n++) {
+            CSet *c = &r->sets[n];
+            const float *cur = (const float *)(r->arena + c->cur);
+            float *adj = r->adj + n * CSET_FLOATS;
+            int own = c->lerp && c->paired;
+            if (!c->lerp) memcpy(adj, cur, CSET_FLOATS * sizeof *adj);
+            c->lerp = 0;
+            /* One whose places moved as the others say is itself: its colours and light are its own. A car driving
+             * into the shade another stood in took from it that nothing had changed, or the sun the other left. */
+            for (e = 0; e < CSET_FLOATS && own; e += 4) {
+                const RowWas *w = c->reads[e / 4] && !row_small(cur + e) ? row_near(rows, &near_[e / 4], cur + e, 0) : NULL;
+                own = !w || w->lead[0] < 2 || !memcmp(adj + e, w->prev[0], 16);
+            }
+            for (e = 0; e < CSET_FLOATS; e += 4) {
+                const RowWas *w = c->reads[e / 4] && memcmp(cur + e, zero, 16) && !(own && row_small(cur + e))
+                    ? row_near(rows, &near_[e / 4], cur + e, 0) : NULL;
+                if (w && w->lead[0] && (w->lead[0] > 1 || !c->paired || !memcmp(adj + e, cur + e, 16)))
+                    memcpy(adj + e, w->prev[0], 16);
+                else if (w && !w->lead[0] && w->lead[1] >= 3) memcpy(adj + e, w->prev[1], 16);
+                c->lerp |= memcmp(adj + e, cur + e, 16) != 0;
+            }
+            c->adj = n * CSET_FLOATS;
+        }
+    }
+}
+
+/* A camera that turns as it moves: its rows hold the turn times the place in w, and half way between two of those is
+ * not half way along. The player's car, blended for itself, swung half a pixel to the side in every other image of a
+ * bend. bend is what each row's w lacks of the straight way, times t (1 - t). */
+static void camera_bend(const Rec *r, CSet *c)
+{
+    const float *cur = (const float *)(r->arena + c->cur) + 4 * FLARE_CAMERA, *was = r->adj + c->adj + 4 * FLARE_CAMERA;
+    float a[3], b[3];
+    int k;
+    memset(c->bend, 0, sizeof c->bend);
+    if (!c->lerp || !rows_centre(cur, cur + 4, cur + 12, a) || !rows_centre(was, was + 4, was + 12, b)) return;
+    for (k = 0; k < CAMERA_ROWS; k++) {
+        const float *x = cur + 4 * k, *y = was + 4 * k;
+        double ax = (double)x[0] * a[0] + (double)x[1] * a[1] + (double)x[2] * a[2] + x[3];
+        double by = (double)y[0] * b[0] + (double)y[1] * b[1] + (double)y[2] * b[2] + y[3];
+        /* as far from the camera in both: a plane that goes with it */
+        if (!(fabs(ax - by) <= 0.02 * sqrt((double)x[0] * x[0] + (double)x[1] * x[1] + (double)x[2] * x[2]))) continue;
+        c->bend[k] = (x[0] - y[0]) * (a[0] - b[0]) + (x[1] - y[1]) * (a[1] - b[1]) + (x[2] - y[2]) * (a[2] - b[2]);
+    }
 }
 
 /* Pair this frame's constant sets with the frame before's: same key, the nearest constants among those near
  * the same place in the frame. Sets left over (the draw's index count changed: geometry culled differently)
- * are paired the same way on the key without the count, but only with sets of the frame before left over too:
+ * are paired the same way on the key without the count, then on the one without the textures, but only with sets of the frame before left over too:
  * taking one already paired gave a car's changed part another part's place, and the car flashed a black slab
  * across itself at the start of a pair. */
-#define PAIR_WINDOW 24
 static void rec_pair(Rec *r, const Rec *p)
 {
     static uint32_t *co, *po;
@@ -4566,7 +4962,8 @@ static void rec_pair(Rec *r, const Rec *p)
     if (!p || !r->nsets || !p->nsets) return;
     if (!(g = rec_grow(r->adj, &r->adj_cap, r->nsets * CSET_FLOATS, sizeof *r->adj))) return;
     r->adj = (float *)g;
-    for (pass = 0; pass < 2; pass++) {
+    for (pass = 0; pass < 3; pass++) {
+        s_sort_pass = 0;
         if (!set_order(r, &co, &co_cap, &cn) || !set_order(p, &po, &po_cap, &pn)) return;
         if (pass) {                 /* order both by the loose key; the frame before's partners are taken */
             if (!(g = rec_grow(taken, &taken_cap, p->nsets, 1))) return;
@@ -4585,16 +4982,17 @@ static void rec_pair(Rec *r, const Rec *p)
                     b = (const float *)(p->arena + p->sets[r->sets[n].partner].cur);
                     paired++;
                     for (e = 0; e < CSET_FLOATS; e += 4)
-                        cnt[e / 4] += memcmp(a + e, b + e, 16) != 0;
+                        cnt[e / 4] += r->sets[n].reads[e / 4] && memcmp(a + e, b + e, 16) != 0;
                 }
                 for (e = 0; e < CSET_FLOATS / 4; e++) camera[e] = cnt[e] * 2 > paired;
             }
-            s_sort_rec = r; qsort(co, cn, sizeof *co, set_cmp2);
-            s_sort_rec = p; qsort(po, pn, sizeof *po, set_cmp2);
+            s_sort_pass = pass;
+            s_sort_rec = r; qsort(co, cn, sizeof *co, set_cmp);
+            s_sort_rec = p; qsort(po, pn, sizeof *po, set_cmp);
         }
         ci = pi = 0;
         while (ci < cn && pi < pn) {
-#define SKEY(R, i) (pass ? (R)->sets[i].key2 : (R)->sets[i].key)
+#define SKEY(R, i) ((R)->sets[i].key[pass])
             uint64_t key = SKEY(r, co[ci]);
             size_t c0 = ci, p0, p1, j, k = 0;
             while (pi < pn && SKEY(p, po[pi]) < key) pi++;
@@ -4608,7 +5006,7 @@ static void rec_pair(Rec *r, const Rec *p)
                 const CSet *bs = NULL;
                 const float *best;
                 size_t at, count = p1 - p0, lo, hi;
-                if (r->sets[co[j]].paired || r->sets[co[j]].pin) continue;
+                if (r->sets[co[j]].paired) continue;
                 /* Near the same place among the unpaired ones: count them as they come. */
                 at = pass ? k++ : j - c0;
                 if (at >= count) at = count - 1;
@@ -4647,25 +5045,83 @@ static void rec_pair(Rec *r, const Rec *p)
         }
     }
     s_taken = NULL;
-    /* Most of what moved jumped, or a register most of it shares (the camera's) jumped: a cut, not motion. Show
+    /* A register all that moved shares (the camera's) jumped: a cut, not motion (over half can share the leftovers
+     * of one large array: three quarters). Show
      * the frame as drawn. A crash camera cutting to a new angle jumped only the camera's four registers in every
      * set, under the count above, and the frame in between showed the road from behind the camera: black. */
     {
-        int cut = moved >= 8 && refused * 2 > moved;
-        for (n = 0; n < CSET_FLOATS / 4 && !cut && moved >= 8; n++) cut = s_reg_jumps[n] * 2 > moved;
+        int cut = 0;
+        for (n = 0; n < CSET_FLOATS / 4 && !cut && moved >= 8; n++) cut = s_reg_jumps[n] * 4 > (int32_t)moved * 3;
         if (cut)
             for (n = 0; n < r->nsets; n++) r->sets[n].lerp = 0;
         r->cut = cut;
+        if (!cut) rows_agree(r, p);
         if (cut && getenv("RECOMP_INTERP_TRACE") && atoi(getenv("RECOMP_INTERP_TRACE")) >= 3) {
             size_t worst = 0;
             for (n = 1; n < CSET_FLOATS / 4; n++) if (s_reg_jumps[n] > s_reg_jumps[worst]) worst = n;
-            fprintf(stderr, "[CUT] moved %zu refused %zu reg %zu jumped in %u part %d prev %g %g %g %g cur %g %g %g %g\n",
+            fprintf(stderr, "[CUT] moved %zu refused %zu reg %zu jumped in %d part %d prev %g %g %g %g cur %g %g %g %g\n",
                     moved, refused, worst, s_reg_jumps[worst], s_cut_part[worst],
                     s_cut_prev[worst][0], s_cut_prev[worst][1], s_cut_prev[worst][2], s_cut_prev[worst][3],
                     s_cut_cur[worst][0], s_cut_cur[worst][1], s_cut_cur[worst][2], s_cut_cur[worst][3]);
         }
     }
-    for (n = 0; n < r->nsets; n++) r->stat_lerp += r->sets[n].lerp;
+    for (n = 0; n < r->nsets; n++) {
+        r->stat_lerp += r->sets[n].lerp;
+        camera_bend(r, &r->sets[n]);
+    }
+}
+
+/* The pixel constants that are amounts: the combiners' colours, the fog's, how far a bump shifts. */
+static void shade_blend(PSConsts *a, const PSConsts *was, float t)
+{
+#define MIX(f) do { float *x = (float *)a->f; const float *y = (const float *)was->f; size_t k; \
+        for (k = 0; k < sizeof a->f / 4; k++) x[k] = y[k] + (x[k] - y[k]) * t; } while (0)
+    MIX(cf0); MIX(cf1); MIX(fin_c0); MIX(fin_c1); MIX(fog_color); MIX(bump_mat); MIX(bump_lum);
+#undef MIX
+}
+
+/* Whether what the set draws has a place of its own and left it (its matrix, not the camera's, moved). */
+static int set_travels(const Rec *r, const CSet *c)
+{
+    const float *cur = (const float *)(r->arena + c->cur), *was = r->adj + c->adj;
+    int k;
+    for (k = 0; k < CSET_FLOATS / 4; k++)
+        if (c->reads[k] && (k < FLARE_CAMERA || k >= FLARE_CAMERA + CAMERA_ROWS) && row_unit(cur + 4 * k) &&
+            !row_small(cur + 4 * k) && memcmp(cur + 4 * k, was + 4 * k, 16)) return 1;
+    return 0;
+}
+
+/* A car's paint has the sun on it from its pixel constants. Left as the new frame has them, a car driving into the
+ * shade was lit by neither frame's light for an image. */
+static void shades_was(Rec *r, const Rec *p)
+{
+    size_t n, k, q;
+    r->nshades = 0;
+    if (!p || r->cut) return;
+    for (n = 0; n < r->nsets; n++) {        /* not what stands: a stretch of road was paired with the next, in other light */
+        const CSet *c = &r->sets[n], *b;
+        if (!c->paired || !c->lerp || c->ndraw != (b = &p->sets[c->partner])->ndraw || !set_travels(r, c)) continue;
+        for (k = 0; k < c->ndraw; k++) {
+            const SetDraw *d = &r->draws[c->draw0 + k];
+            const PSConsts *now = (const PSConsts *)(r->arena + d->ps);
+            const PSConsts *was = (const PSConsts *)(p->arena + p->draws[b->draw0 + k].ps);
+            PSConsts back = *now;
+            void *g;
+            if (memcmp(now, was, offsetof(PSConsts, cf0)) || now->fin0 != was->fin0 || now->fin1 != was->fin1 ||
+                now->stage_prog != was->stage_prog) continue;           /* another material */
+            shade_blend(&back, was, 0.0f);
+            if (!memcmp(&back, now, sizeof back)) continue;
+            /* The same there already in the same colours: a stretch of road, paired with the next one, in the shade. */
+            for (q = 0; q < p->nsets && !(p->sets[q].key[1] == c->key[1] && k < p->sets[q].ndraw &&
+                 !memcmp(p->arena + p->draws[p->sets[q].draw0 + k].ps, now, sizeof *now)); q++) ;
+            if (q < p->nsets) continue;
+            if (!(g = rec_grow(r->shades, &r->shades_cap, r->nshades + 1, sizeof *r->shades))) return;
+            r->shades = (Shade *)g;
+            r->shades[r->nshades].op = d->op;
+            r->shades[r->nshades].ps = d->ps;
+            r->shades[r->nshades++].was = *was;
+        }
+    }
 }
 
 /* When the title's current simulation step was scheduled to begin and how long a step is
@@ -4684,6 +5140,7 @@ void nv2a_sdlgpu_tick_started(double start, double step)
     SDL_LockSpinlock(&s_tick_lock);
     s_tick_qpc = st;
     s_step_qpc = sp;
+    s_late_avg += ((now - st < sp ? now - st : sp) - s_late_avg) / 8;
     SDL_UnlockSpinlock(&s_tick_lock);
     SDL_SetAtomicInt(&s_title_busy, 1);
     /* Frames in between take GPU time from the title's own. A step that begins more than a step after it was
@@ -4791,11 +5248,56 @@ static uint32_t *vd_order(const Rec *r, uint32_t **keep, size_t *cap)
 /* Diagnostic (RECOMP_INTERP_SELFCHECK): draws with changed vertices this frame by fate: no partner, unchanged,
  * floats jumped, other bytes changed, positions incoherent. */
 static uint32_t s_vwhy[5];
+/* The attribute with a draw's positions: the first, or the second behind a packed normal. */
+static const uint32_t *vd_position(const UbConsts *u)
+{
+    return u->at[0][2] == 6u && u->at[0][3] == 1u && u->at[1][2] == 2u && u->at[1][3] == 3u ? u->at[1] : u->at[0];
+}
+
+/* Whether a draw's points moved as one solid thing (turned, carried): each as far as before from the first and from
+ * the middle one. A knocked-over lamp post is, whose points and normals the title works out anew each step. */
+static int moved_solid(const Rec *r, const VDraw *v, const uint8_t *pb, const uint8_t *cb)
+{
+    const uint32_t *pos = vd_position((const UbConsts *)(r->arena + v->ubc));
+    uint32_t rel = pos[0] - v->gpu, st = pos[1], n, k, c, count;
+    float size = 0, off = 0;
+    if (pos[2] != 2u || pos[3] < 3u || st < 12 || rel >= v->len) return 0;
+    count = (v->len - rel + st - 12) / st;
+    if (count < 8) return 0;        /* a few points, such as one sprite's, prove nothing */
+    for (k = 0; k < 2; k++)
+        for (n = 0; n < count; n++) {
+            float a = 0, b = 0, d;
+            for (c = 0; c < 3; c++) {
+                uint32_t at = rel + n * st + 4 * c, from = rel + (k ? count / 2 : 0) * st + 4 * c;
+                float x = elem_get(pb, at) - elem_get(pb, from), y = elem_get(cb, at) - elem_get(cb, from);
+                a += x * x; b += y * y;
+            }
+            a = sqrtf(a); b = sqrtf(b); d = fabsf(a - b);
+            if (!(d <= off)) off = d == d ? d : 3e38f;
+            if (b > size) size = b;
+        }
+    return size > 0 && off <= 0.01f * size;
+}
+
+/* The bytes of a draw of packed 2D points that show: such a list (a race's name tags) ends in stray points, all at one
+ * place that is anew any place each step. Judged with them, no tag was ever the same tag moved. */
+static uint32_t shown_len(const UbConsts *u, const VDraw *v, const uint8_t *b)
+{
+    uint32_t st = u->at[0][1], n;
+    if (u->at[0][0] != v->gpu || (u->at[0][2] != 1u && u->at[0][2] != 5u) || u->at[0][3] != 2u || !st) return v->len;
+    n = v->len / st;
+    if (n < 5) return v->len;
+    for (n--; n > 4 && !memcmp(b + n * st, b + (n - 1) * st, 4); n--) ;
+    return n * st;
+}
+
 static void rec_vpair(Rec *r, const Rec *p)
 {
     static uint32_t *co, *po;
-    static size_t co_cap, po_cap;
+    static size_t co_cap, po_cap, still_cap;
+    static uint8_t *still;
     size_t ci = 0, pi = 0;
+    void *grown;
     r->stat_vblend = 0;
     memset(s_vwhy, 0, sizeof s_vwhy);
     /* Across a cut (rec_pair) vertices do not blend either: geometry rebuilt in screen space for the new view
@@ -4810,14 +5312,31 @@ static void rec_vpair(Rec *r, const Rec *p)
         p1 = pi;
         while (ci < r->nvd && r->vd[co[ci]].key == key) ci++;
         if (p0 == p1) { s_vwhy[0] += (uint32_t)(ci - c0); continue; }
+        /* What is drawn again just as it was is itself, not where something else was: a piece of ground or wall
+         * come into view was paired with one beside it, still there, and slid in from its place over the road. */
+        if (!(grown = rec_grow(still, &still_cap, p1 - p0, 1))) return;
+        still = (uint8_t *)grown;
+        memset(still, 0, p1 - p0);
+        for (j = c0; j < ci; j++) {
+            size_t q;
+            r->vd[co[j]].same = 0;
+            for (q = p0; q < p1; q++)
+                if (p->vd[po[q]].hash == r->vd[co[j]].hash) still[q - p0] = r->vd[co[j]].same = 1;
+        }
         for (j = c0; j < ci; j++) {
             VDraw *v = &r->vd[co[j]];
             const VDraw *best = NULL;
             const float *cur = (const float *)(r->vmem + v->cur);
+            if (v->pin) continue;
+            if (v->same) { s_vwhy[1]++; continue; }          /* unchanged: nothing to blend */
             size_t at = j - c0, count = p1 - p0, lo, hi, q;
             float best_d = 3.0e38f;
-            uint32_t floats = 0, jumps = 0, words = v->len / 4 < 64 ? v->len / 4 : 64, e;
+            const UbConsts *u = (const UbConsts *)(r->arena + v->ubc);
+            int solid, packed = u->at[0][2] == 1u || u->at[0][2] == 5u;
+            uint32_t shown = shown_len(u, v, r->vmem + v->cur), words = shown / (packed ? 2 : 4), e;
+            uint32_t floats = 0, jumps = 0;
             void *g;
+            if (words > 64) words = 64;
             if (at >= count) at = count - 1;
             lo = at > VPAIR_WINDOW ? at - VPAIR_WINDOW : 0;
             hi = at + VPAIR_WINDOW + 1 < count ? at + VPAIR_WINDOW + 1 : count;
@@ -4825,24 +5344,26 @@ static void rec_vpair(Rec *r, const Rec *p)
                 const VDraw *c = &p->vd[po[p0 + q]];
                 const float *prev = (const float *)(p->vmem + c->cur);
                 float d = 0;
-                if (c->hash == v->hash) { best = NULL; best_d = -1; break; }   /* unchanged: nothing to blend */
+                if (still[q - p0]) continue;
                 for (e = 0; e < words && d < best_d; e++) {
-                    float x = fabsf(cur[e] - prev[e]);
+                    float x = packed ? fabsf((float)((const int16_t *)cur)[e] - (float)((const int16_t *)prev)[e])
+                                     : fabsf(cur[e] - prev[e]);
                     d += x == x ? x : 1.0e6f;
                 }
                 if (d < best_d) { best_d = d; best = c; }
             }
-            if (!best) { s_vwhy[best_d < 0 ? 1 : 0]++; continue; }
+            if (!best) { s_vwhy[0]++; continue; }
             {
                 const uint8_t *pb = p->vmem + best->cur, *cb = r->vmem + v->cur;
                 const uint32_t *offs;
                 uint32_t f;
                 floats = float_offsets(r, v, &offs);
-                for (f = 0; f < floats; f++)
+                for (f = 0; f < floats; f++) if ((offs[f] & ~ELEM_S16) < shown)
                     jumps += (uint32_t)float_jumps(elem_get(pb, offs[f]), elem_get(cb, offs[f]));
             }
-            if (!floats || jumps * 8 > floats) { s_vwhy[2]++; continue; }
-            {   /* Its other bytes (packed colours, normals) changed too: not the same geometry moved but new
+            solid = moved_solid(r, v, p->vmem + best->cur, r->vmem + v->cur);
+            if (!floats || (!solid && jumps * 8 > floats)) { s_vwhy[2]++; continue; }
+            if (!solid) {   /* Its other bytes (packed colours, normals) changed too: not the same geometry moved but new
                  * content in the same places, such as a particle system's sprites (fading, respawned). Blended,
                  * a bright patch flashed beside a car pushing against a truck at the start of every pair. */
                 static uint8_t *cover;
@@ -4855,20 +5376,20 @@ static void rec_vpair(Rec *r, const Rec *p)
                 cover = (uint8_t *)gc;
                 memset(cover, 0, v->len);
                 for (f = 0; f < nf; f++) memset(cover + (offs[f] & ~ELEM_S16), 1, offs[f] & ELEM_S16 ? 2 : 4);
-                for (b = 0; b < v->len && same; b++) same = cover[b] || pb[b] == cb[b];
+                for (b = 0; b < shown && same; b++) same = cover[b] || pb[b] == cb[b];
                 if (!same) { s_vwhy[3]++; continue; }
             }
             {   /* Its positions did not move together: each vertex's move must be within a tenth of the draw's
                  * size of the first's (a rigid move, a turn, a dent). Else it is other geometry in the same
                  * places, paired by mistake (a car's body pieces in a crash), and blended it tore. */
-                const UbConsts *u = (const UbConsts *)(r->arena + v->ubc);
+                const uint32_t *pos = vd_position((const UbConsts *)(r->arena + v->ubc));
                 const uint8_t *pb = p->vmem + best->cur, *cb = r->vmem + v->cur;
-                uint32_t rel = u->at[0][0] - v->gpu, st = u->at[0][1], n, c, fmt = u->at[0][2], tag = fmt == 2u ? 0 : ELEM_S16;
-                uint32_t eb = fmt == 2u ? 4 : 2, dims = u->at[0][3] < 3 ? u->at[0][3] : 3;
+                uint32_t rel = pos[0] - v->gpu, st = pos[1], n, c, fmt = pos[2], tag = fmt == 2u ? 0 : ELEM_S16;
+                uint32_t eb = fmt == 2u ? 4 : 2, dims = pos[3] < 3 ? pos[3] : 3;
                 float lo[3] = { 3e38f, 3e38f, 3e38f }, hi[3] = { -3e38f, -3e38f, -3e38f }, d0[3] = { 0, 0, 0 };
-                float size = 0, worst = 0;
+                float size = 0, worst = 0, side = 0, shift = 0;
                 if ((fmt == 2u || fmt == 1u || fmt == 5u) && dims >= 2 && st) {
-                    for (n = 0; rel + n * st + eb * dims <= v->len; n++)
+                    for (n = 0; rel + n * st + eb * dims <= shown; n++)
                         for (c = 0; c < dims; c++) {
                             float a = elem_get(pb, (rel + n * st + eb * c) | tag), x = elem_get(cb, (rel + n * st + eb * c) | tag);
                             float e;
@@ -4878,8 +5399,23 @@ static void rec_vpair(Rec *r, const Rec *p)
                             if (x < lo[c]) lo[c] = x;
                             if (x > hi[c]) hi[c] = x;
                         }
-                    for (c = 0; c < 3; c++) size += hi[c] > lo[c] ? hi[c] - lo[c] : 0;
-                    if (worst > 0.1f * size + 1e-3f) { s_vwhy[4]++; continue; }
+                    for (c = 0; c < 3; c++) {
+                        size += hi[c] > lo[c] ? hi[c] - lo[c] : 0;
+                        if (hi[c] - lo[c] > side) side = hi[c] - lo[c];
+                        if (fabsf(d0[c]) > shift) shift = fabsf(d0[c]);
+                    }
+                    if (!solid && worst > 0.1f * size + 1e-3f) { s_vwhy[4]++; continue; }
+                    /* A model packed in shorts is as it was made: a different one is another, not this one moved. A piece
+                     * of ground come into view was blended from another and rose over the car. */
+                    if (fmt != 2u && dims == 3) { s_vwhy[4]++; continue; }
+                    /* All together, but by half its size or more: the next one of a row alike (a tile of ground come
+                     * into view, paired with one gone out of it, was drawn there, stretched over what it hid). */
+                    if (shift > (solid ? 0.9f : 0.5f) * side) {
+                        /* ... unless it is the only one of its kind in both frames: the race's arrow is carried
+                         * along with the camera, at speed by more than its own size each step. Left where the new
+                         * frame has it, it jumped away from the camera and back. */
+                        if (!solid || ci - c0 != 1 || p1 - p0 != 1 || shift > 5.0f) { s_vwhy[4]++; continue; }
+                    }
                 }
             }
             /* The frame before's bytes, kept with this frame: that record is reused while this one is shown. */
@@ -4892,11 +5428,473 @@ static void rec_vpair(Rec *r, const Rec *p)
                 r->vmem_len = at2 + v->len;
                 v->prev = (uint32_t)at2;
                 v->blend = 1;
+                v->solid = (uint8_t)solid;
                 r->stat_vblend++;
             }
         }
     }
     memcpy(r->vwhy, s_vwhy, sizeof s_vwhy);
+}
+
+static int placed_row(const UbConsts *u)
+{
+    int k;
+    for (k = 0; k + 2 < 16; k++)
+        if (!u->at[k][3] && !u->at[k + 1][3] && !u->at[k + 2][3] && rows_turn(u->def[k])) return k;
+    return -1;
+}
+
+/* Things the title places with fixed attribute values, not constants: a race's arrow, and what it draws many of (signs,
+ * people's parts). With only the camera taken a step back, the arrow, carried along with it, was drawn a step ahead of
+ * it: at every step it jumped away, smaller, and back. Each is the nearest of its kind in the frame before; the only
+ * one of its kind may be further off. What stands has itself: two walls meeting at a corner are at one place, turned
+ * differently, and one was drawn along the other for an image. */
+static void placed_was(Rec *r, const Rec *p)
+{
+    static uint32_t *co, *po;
+    static size_t co_cap, po_cap, taken_cap;
+    static uint8_t *taken;              /* 0: no place, or another's by now; else its row + 1 */
+    size_t ci, p0 = 0, p1 = 0, n;
+    void *g;
+    r->nplaced = 0;
+    if (!p || r->cut || !r->nvd || !p->nvd || !vd_order(p, &po, &po_cap) || !vd_order(r, &co, &co_cap)) return;
+    if (!(g = rec_grow(taken, &taken_cap, p->nvd, 1))) return;
+    taken = (uint8_t *)g;
+    for (n = 0; n < p->nvd; n++) taken[n] = (uint8_t)(placed_row((const UbConsts *)(p->arena + p->vd[po[n]].ubc)) + 1);
+    for (n = 0; n < 2 * r->nvd; n++) {      /* first what stands, then what moved */
+        const VDraw *v = &r->vd[co[ci = n % r->nvd]];
+        const UbConsts *u = (const UbConsts *)(r->arena + v->ubc), *best = NULL;
+        size_t at = 0, q;
+        int row = placed_row(u), only, c;
+        float best_d = 3e38f, turn = 0;
+        if (!ci) p1 = 0;
+        if (!ci || r->vd[co[ci - 1]].key != v->key) {
+            for (p0 = p1; p0 < p->nvd && p->vd[po[p0]].key < v->key; p0++) ;
+            for (p1 = p0; p1 < p->nvd && p->vd[po[p1]].key == v->key; p1++) ;
+        }
+        if (row < 0 || p0 == p1) continue;
+        for (q = p0; q < p1 && memcmp(((const UbConsts *)(p->arena + p->vd[po[q]].ubc))->def[row], u->def[row], 48); q++) ;
+        if (q < p1) { taken[q] = 0; continue; }
+        if (n < r->nvd) continue;
+        only = p1 - p0 == 1 && (ci + 1 == r->nvd || r->vd[co[ci + 1]].key != v->key) && (!ci || r->vd[co[ci - 1]].key != v->key);
+        for (q = p0; q < p1; q++) {
+            const UbConsts *w = (const UbConsts *)(p->arena + p->vd[po[q]].ubc);
+            float d = 0, a = 0;
+            if (taken[q] != row + 1) continue;
+            for (c = 0; c < 12; c++) {
+                float x = u->def[row][c] - w->def[row][c];
+                *(c % 4 == 3 ? &d : &a) += x * x;
+            }
+            if (d <= (only ? 25.0f : 1.0f) && d + a < best_d) { best_d = d + a; best = w; at = q; }
+        }
+        if (!best) continue;
+        taken[at] = 0;
+        if (!(g = rec_grow(r->placed, &r->placed_cap, r->nplaced + 1, sizeof *r->placed))) return;
+        r->placed = (Placed *)g;
+        {
+            Placed *o = &r->placed[r->nplaced++];
+            o->ubc = v->ubc;
+            o->row = (uint32_t)row;
+            memcpy(o->was, best->def[row], 48);
+            for (c = 0; c < 3; c++) turn += u->def[row + c][0] * best->def[row + c][0] + u->def[row + c][1] * best->def[row + c][1] +
+                                            u->def[row + c][2] * best->def[row + c][2];
+            if (turn < 0.82f * 3)       /* spun far: as the frame has it (pair_set) */
+                for (c = 0; c < 3; c++) memcpy(o->was + 4 * c, u->def[row + c], 12);
+        }
+    }
+    /* in the order they are drawn, as the replay meets them */
+    for (n = 1; n < r->nplaced; n++) {
+        Placed x = r->placed[n];
+        size_t j = n;
+        for (; j && r->placed[j - 1].ubc > x.ubc; j--) r->placed[j] = r->placed[j - 1];
+        r->placed[j] = x;
+    }
+}
+
+/* Lights the title places on the screen itself (x, y, z, 1/w), so that no matrix says how they move. Flares (pinned):
+ * one list of quads. Just before it draws the same number of marks, each at its lamp and behind what hides it: the
+ * visibility mask, which each flare looks up at its mark (its first three texture coordinates, in pixels). The three
+ * move together: a mark that moved without its flare's look-up, or stayed while the lamp's own housing moved over
+ * it, was missed, and the lamp blinked. Pools: light on the road and walls, each a fan of quads round its first
+ * point; what it looks up (the depth there, and where that is in the light) is linear over the screen. Drawn where
+ * the new frame has them, they jumped along the road and back with every step. */
+typedef struct Light {
+    size_t pos;                     /* in vmem: its first point */
+    uint32_t draw, stride, points;
+    float c[4], width;
+    float to[4], scale;             /* where it was a step earlier, on the frame before's screen */
+    const struct Light *was;        /* what it was then, if there */
+    uint8_t rgb[3], used, seen;
+} Light;
+typedef struct { Light *l; size_t n, cap; float half_w, half_h; } Lights;
+
+static int light_draw(const UbConsts *u, int pin)
+{
+    uint32_t k;
+    if (u->at[0][2] != 2u || u->at[0][3] != 4u || u->at[0][1] < 16) return 0;
+    if (pin) return 1;
+    for (k = 9; k < 13; k++) if (u->at[k][2] != 2u || u->at[k][3] != (k == 9 ? 2u : 3u)) return 0;
+    return u->at[3][2] == 0 && u->at[3][3] == 4u;
+}
+
+static void lights_of(const Rec *r, int pin, Lights *f)
+{
+    size_t n;
+    f->n = 0;
+    for (n = 0; n < r->nvd; n++) {
+        const VDraw *v = &r->vd[n];
+        const UbConsts *u = (const UbConsts *)(r->arena + v->ubc);
+        uint32_t rel = u->at[0][0] - v->gpu, st = u->at[0][1], i = 0, k, c, points;
+        const uint8_t *pos = r->vmem + v->cur + rel;
+        if (v->pin != pin || !light_draw(u, pin) || rel >= v->len) continue;
+        f->half_w = 1.0f / u->map[0];
+        f->half_h = 1.0f / u->map[1];
+        points = (v->len - rel) / st / 4 * 4;
+        while (i < points) {
+            float lo[4], hi[4];
+            uint32_t first = i, col = u->at[3][0] - v->gpu + i * u->at[3][1];
+            Light *l;
+            void *g = rec_grow(f->l, &f->cap, f->n + 1, sizeof *f->l);
+            if (!g) return;
+            f->l = (Light *)g;
+            l = &f->l[f->n++];
+            memset(l, 0, sizeof *l);
+            memcpy(lo, pos + i * st, 16);
+            memcpy(hi, lo, 16);
+            do i += 4; while (!pin && i < points && !memcmp(pos + i * st, pos + first * st, 16));
+            for (k = first; k < i; k++)
+                for (c = 0; c < 4; c++) {
+                    float x = ((const float *)(pos + k * st))[c];
+                    if (x < lo[c]) lo[c] = x;
+                    if (x > hi[c]) hi[c] = x;
+                }
+            for (c = 0; c < 4; c++) l->to[c] = l->c[c] = 0.5f * (lo[c] + hi[c]);
+            l->width = hi[0] - lo[0];
+            l->scale = 1.0f;
+            l->pos = v->cur + rel + (size_t)first * st;
+            l->draw = (uint32_t)n;
+            l->stride = st;
+            l->points = i - first;
+            if (u->at[3][3] == 4u && u->at[3][2] == 0 && col + 3 <= v->len) memcpy(l->rgb, r->vmem + v->cur + col, 3);
+        }
+    }
+}
+
+/* The spot at `at` on the screen of camera `now`, on the screen of camera `was`; 0 if behind it. */
+static int seen_from(const float *now, const float *was, float half_w, float half_h, const float at[4], float out[4])
+{
+    double m[3][4], x = (at[0] - half_w) / half_w, y = (half_h - at[1]) / half_h, w = 1.0 / at[3], p[3], c[4];
+    int i, j, k;
+    for (j = 0; j < 3; j++) { m[0][j] = now[j]; m[1][j] = now[4 + j]; m[2][j] = now[12 + j]; }
+    m[0][3] = x * w - now[3]; m[1][3] = y * w - now[7]; m[2][3] = w - now[15];
+    for (i = 0; i < 3; i++) {
+        int big = i;
+        for (j = i + 1; j < 3; j++) if (fabs(m[j][i]) > fabs(m[big][i])) big = j;
+        if (fabs(m[big][i]) < 1e-9) return 0;
+        for (k = 0; k < 4; k++) { double t = m[i][k]; m[i][k] = m[big][k]; m[big][k] = t; }
+        for (j = 0; j < 3; j++) {
+            double s = j == i ? 0 : m[j][i] / m[i][i];
+            for (k = i; k < 4; k++) m[j][k] -= s * m[i][k];
+        }
+    }
+    for (i = 0; i < 3; i++) p[i] = m[i][3] / m[i][i];
+    for (i = 0; i < 4; i++) c[i] = was[4 * i] * p[0] + was[4 * i + 1] * p[1] + was[4 * i + 2] * p[2] + was[4 * i + 3];
+    if (!(c[3] > 0.0)) return 0;
+    out[0] = (float)(half_w + c[0] / c[3] * half_w);
+    out[1] = (float)(half_h - c[1] / c[3] * half_h);
+    out[2] = (float)(c[2] / c[3]);
+    out[3] = (float)(1.0 / c[3]);
+    return 1;
+}
+
+typedef struct { float cost; uint32_t now, was; } LightPair;
+static int light_pair_cmp(const void *a, const void *b)
+{
+    const LightPair *x = (const LightPair *)a, *y = (const LightPair *)b;
+    return x->cost < y->cost ? -1 : x->cost > y->cost ? 1 : x->now < y->now ? -1 : x->now > y->now;
+}
+
+/* Where each light was a step earlier. A lamp stands still in the world: where the camera then saw the spot it is at
+ * now. One on a car is near the line from there to where it is now, or some way off that (a car coming the other way,
+ * or spinning): the nearest alike there, each taken once. One found nowhere came on: if close, it goes with a light
+ * beside it, or stays where it is on the screen. Taken for a lamp, a brake light lit the road behind its car. */
+static void lights_was(Lights *f, Lights *b, const float *now, const float *was)
+{
+    static LightPair *pair;
+    static size_t cap;
+    float unit = f->half_w * sqrtf(now[0] * now[0] + now[1] * now[1] + now[2] * now[2]);    /* pixels, times 1/w */
+    size_t n = 0, k, i, o;
+    for (i = 0; i < f->n; i++) {
+        Light *l = &f->l[i];
+        float dx, dy, near2, lo, hi;
+        if (!(l->c[3] > 0.0f)) continue;
+        l->seen = (uint8_t)seen_from(now, was, f->half_w, f->half_h, l->c, l->to);
+        if (!l->seen) memcpy(l->to, l->c, sizeof l->to);
+        dx = l->c[0] - l->to[0]; dy = l->c[1] - l->to[1];
+        near2 = 2.5f * unit * l->c[3]; near2 *= near2;
+        lo = fminf(l->c[3], l->to[3]); hi = fmaxf(l->c[3], l->to[3]);
+        for (o = 0; o < b->n; o++) {
+            const Light *e = &b->l[o];
+            float ex = e->c[0] - l->to[0], ey = e->c[1] - l->to[1], s, d;
+            int alike = abs(e->rgb[0] - l->rgb[0]) + abs(e->rgb[1] - l->rgb[1]) + abs(e->rgb[2] - l->rgb[2]) <= 48;
+            void *g;
+            if (e->c[3] < 0.7f * lo || e->c[3] > 1.4f * hi) continue;
+            s = dx * dx + dy * dy > 0.0f ? (ex * dx + ey * dy) / (dx * dx + dy * dy) : 0.0f;
+            s = s < 0.0f ? 0.0f : s > 1.0f ? 1.0f : s;
+            ex -= s * dx; ey -= s * dy;
+            d = ex * ex + ey * ey;
+            if (!(d < 36.0f && e->c[3] >= 0.85f * lo && e->c[3] <= 1.15f * hi) && !(alike && d < near2)) continue;
+            if (!(g = rec_grow(pair, &cap, n + 1, sizeof *pair))) return;
+            pair = (LightPair *)g;
+            pair[n].cost = d + s + (alike ? 0.0f : 36.0f);  /* s: of two as near the line, the one that stood still */
+            pair[n].now = (uint32_t)i;
+            pair[n++].was = (uint32_t)o;
+        }
+    }
+    if (n) qsort(pair, n, sizeof *pair, light_pair_cmp);
+    for (k = 0; k < n; k++) {
+        Light *l = &f->l[pair[k].now], *e = &b->l[pair[k].was];
+        if (l->was || e->used) continue;
+        l->was = e;
+        e->used = 1;
+        memcpy(l->to, e->c, sizeof l->to);
+        if (e->width > 0.5f * l->width && e->width < 2.0f * l->width) l->scale = e->width / l->width;
+    }
+    /* A pool cut off at the camera has its middle anywhere: the next left over of its colour. */
+    for (i = 0; i < f->n; i++) {
+        Light *l = &f->l[i];
+        for (o = 0; o < b->n && !l->was; o++) {
+            Light *e = &b->l[o];
+            if (e->used || !(fmaxf(l->width, e->width) > 4.0f * f->half_w) ||
+                abs(e->rgb[0] - l->rgb[0]) + abs(e->rgb[1] - l->rgb[1]) + abs(e->rgb[2] - l->rgb[2]) > 6) continue;
+            l->was = e;
+            e->used = 1;
+            memcpy(l->to, e->c, sizeof l->to);
+        }
+    }
+    for (i = 0; i < f->n; i++) {
+        Light *l = &f->l[i];
+        float best = 3.0f * unit * l->c[3], off[2] = { 0, 0 };
+        if (l->was || !(unit * l->c[3] > 20.0f)) continue;
+        if (l->seen && (l->to[0] < 0.0f || l->to[1] < 0.0f || l->to[0] > 2.0f * f->half_w || l->to[1] > 2.0f * f->half_h))
+            continue;                       /* a lamp come into view */
+        for (o = 0; o < f->n; o++) {
+            const Light *e = &f->l[o];
+            float d = hypotf(e->c[0] - l->c[0], e->c[1] - l->c[1]);
+            if (!e->was || d >= best || e->c[3] < 0.8f * l->c[3] || e->c[3] > 1.25f * l->c[3]) continue;
+            best = d;
+            off[0] = e->to[0] - e->c[0]; off[1] = e->to[1] - e->c[1];
+        }
+        memcpy(l->to, l->c, sizeof l->to);
+        l->to[0] += off[0]; l->to[1] += off[1];
+    }
+}
+
+/* What the float `rel` bytes from a point's position is at x, y on the screen, of the light whose points start at p. */
+static float light_at(const uint8_t *p, uint32_t stride, uint32_t points, int rel, float x, float y)
+{
+#define PT(k, o) (*(const float *)(p + (size_t)(k) * stride + (o)))
+    double best = 0, gx = 0, gy = 0;
+    uint32_t k;
+    for (k = 1; k + 1 < points; k++) {
+        double bx = PT(k, 0) - PT(0, 0), by = PT(k, 4) - PT(0, 4), bv = PT(k, rel) - PT(0, rel);
+        double dx = PT(k + 1, 0) - PT(0, 0), dy = PT(k + 1, 4) - PT(0, 4), dv = PT(k + 1, rel) - PT(0, rel);
+        double det = bx * dy - by * dx;
+        if (!(fabs(det) > best)) continue;
+        best = fabs(det);
+        gx = (bv * dy - dv * by) / det;
+        gy = (dv * bx - bv * dx) / det;
+    }
+    return (float)(PT(0, rel) + gx * (x - PT(0, 0)) + gy * (y - PT(0, 4)));
+#undef PT
+}
+
+/* A pool the camera drives over is cut off at the camera: its outline (o, of `had` points) is another shape a step later
+ * (at, of `points`), and moved back whole it lit another stretch of road: the light went out for an image. Point k then
+ * starts from the old outline: point by point, a corner more from the last; one with fewer from a square round it,
+ * turned to have the least way to go. */
+static void light_outline(const uint8_t *o, uint32_t had, const uint8_t *at, uint32_t points, uint32_t stride, uint32_t k, float out[4])
+{
+#define PO(b, k) ((const float *)((b) + (size_t)(k) * stride))
+    float lo[4], hi[4], best = 3.0e38f;
+    uint32_t c, j, way, turn;
+    if (had <= points) {
+        memcpy(out, PO(o, k % 4 == 0 ? 0 : k < had ? k : had - 1), 16);
+        return;
+    }
+    memcpy(lo, PO(o, 0), 16); memcpy(hi, lo, 16);
+    for (j = 1; j < had; j++)
+        for (c = 0; c < 4; c++) { lo[c] = fminf(lo[c], PO(o, j)[c]); hi[c] = fmaxf(hi[c], PO(o, j)[c]); }
+    for (way = 1; way < 4; way += 2)
+        for (turn = 0; turn < 4; turn++) {
+            float d = 0, to[2] = { 0, 0 };
+            for (j = 0; j < 4; j++) {
+                uint32_t q = (turn + way * j) & 3;
+                float x = q == 1 || q == 2 ? hi[0] : lo[0], y = q >= 2 ? hi[1] : lo[1];
+                d += hypotf(PO(at, j)[0] - x, PO(at, j)[1] - y);
+                if (j == (k < 4 ? k : k % 4 ? 3 : 0)) { to[0] = x; to[1] = y; }
+            }
+            if (d < best) { best = d; out[0] = to[0]; out[1] = to[1]; }
+        }
+    out[2] = 0.5f * (lo[2] + hi[2]);
+    out[3] = 0.5f * (lo[3] + hi[3]);
+#undef PO
+}
+
+static void lights_blend(Rec *r, const Rec *p)
+{
+    static Lights f, b;
+    int pin;
+    for (pin = 0; pin < 2; pin++) {
+        size_t i = 0;
+        const CSet *c;
+        size_t n;
+        for (n = 1; n < r->nvd; n++) {      /* marks move only with their flares, not as rec_vpair paired them */
+            VDraw *m = &r->vd[n - 1];
+            if (pin && r->vd[n].pin && !m->pin && m->len == r->vd[n].len) m->blend = 0;
+        }
+        if (!p || r->cut) continue;
+        lights_of(r, pin, &f);
+        if (!f.n || r->vd[f.l[0].draw].set < 0) continue;
+        c = &r->sets[r->vd[f.l[0].draw].set];
+        if (!c->lerp) continue;
+        lights_of(p, pin, &b);
+        lights_was(&f, &b, (const float *)(r->arena + c->cur) + 4 * FLARE_CAMERA, r->adj + c->adj + 4 * FLARE_CAMERA);
+        while (i < f.n) {
+            uint32_t draw = f.l[i].draw, k, a, q;
+            VDraw *v = &r->vd[draw], *m = pin && draw && !v[-1].pin && v[-1].len == v->len ? v - 1 : NULL;
+            const UbConsts *u = (const UbConsts *)(r->arena + v->ubc);
+            size_t at = (r->vmem_len + 15) & ~(size_t)15;
+            uint8_t *prev, *mark = NULL;
+            void *g;
+            if (m && ((const UbConsts *)(r->arena + m->ubc))->at[0][1] != u->at[0][1]) m = NULL;
+            if (!(g = rec_grow(r->vmem, &r->vmem_cap, at + 2 * (size_t)v->len, 1))) return;
+            r->vmem = (uint8_t *)g;
+            prev = r->vmem + at;
+            memcpy(prev, r->vmem + v->cur, v->len);
+            if (m) memcpy(mark = prev + v->len, r->vmem + m->cur, v->len);
+            r->vmem_len = at + (m ? 2 : 1) * (size_t)v->len;
+            for (; i < f.n && f.l[i].draw == draw; i++) {
+                const Light *l = &f.l[i];
+                size_t rel = l->pos - v->cur;
+                int cut = !pin && l->was && l->was->stride == l->stride &&
+                          (l->points != l->was->points || fmaxf(l->width, l->was->width) > 4.0f * f.half_w);
+                for (k = 0; k < l->points; k++) {
+                    size_t pt = rel + (size_t)k * l->stride;
+                    float *x = (float *)(prev + pt);
+                    if (cut) light_outline(p->vmem + l->was->pos, l->was->points, r->vmem + l->pos, l->points, l->stride, k, x);
+                    for (a = 0; a < 4 && !cut; a++) x[a] = l->to[a] + (x[a] - l->c[a]) * (a < 2 ? l->scale : 1.0f);
+                    for (a = 0; m && a < 4; a++) ((float *)(mark + pt))[a] += l->to[a] - l->c[a];
+                    for (a = 9; a < 13; a++) {
+                        int to = (int)(u->at[a][0] - u->at[0][0]);
+                        if (pin && a < 12 && m && u->at[a][2] == 2u && u->at[a][3] == 2u && pt + to + 8 <= v->len) {
+                            *(float *)(prev + pt + to) += l->to[0] - l->c[0];
+                            *(float *)(prev + pt + to + 4) += l->to[1] - l->c[1];
+                        }
+                        /* What the light looked up then; one that was not there, what it does now where it is. */
+                        for (q = 0; !pin && q < u->at[a][3]; q++) {
+                            const uint8_t *cur = r->vmem + l->pos;
+                            float *y = (float *)(prev + pt + to + 4 * q);
+                            if (l->was) *y = light_at(p->vmem + l->was->pos, l->stride, l->was->points, to + 4 * (int)q, x[0], x[1]);
+                            else if (a == 9) *y = light_at(cur, l->stride, l->points, to + 4 * (int)q, x[0], x[1]);
+                        }
+                    }
+                }
+            }
+            v->prev = (uint32_t)at;
+            v->blend = v->solid = 1;
+            if (m) { m->prev = (uint32_t)(at + v->len); m->blend = m->solid = 1; }
+        }
+    }
+}
+
+/* Particles (smoke, sparks) hold where, when and how fast each set out; their program works out the rest from the
+ * clock of their source, one constant. That is all that moves them. Sources pair badly (each changes its number of
+ * particles with nearly every step): one took another's clock, and its sparks another age and colour for an image.
+ * Colour and size change along a line from when the particle set out, or was given its next line: before that they
+ * stay as they were there (the glitter of a broken lamp, given one each step, went on past white to blue). One not in
+ * the frame before (none there goes sideways as fast) has yet to set out, and is not shown until it has. Before it set out one stands still: many are given
+ * a new start each step, and with only the clock taken back they stood a step ahead of the camera. Beside it, those of
+ * a lamp knocked over were a yellow disc in the sky. So the start goes back with the clock, along their way. */
+#define PARTICLE_CLOCK 112
+#define PARTICLE_NEAR 117       /* its w goes along with the camera */
+static int particle_draw(const UbConsts *u)
+{
+    static const uint8_t is[7][2] = { { 2, 4 }, { 2, 3 }, { 0, 4 }, { 2, 4 }, { 2, 4 }, { 0, 4 }, { 0, 4 } };
+    int k = 0;
+    while (k < 7 && u->at[k][1] == 72 && u->at[k][2] == is[k][0] && u->at[k][3] == is[k][1]) k++;
+    return k == 7;
+}
+
+/* ponytail: looks through every particle for each new one; sort them if a frame ever has many thousands */
+static int particle_was(const Rec *p, const float *speed)
+{
+    size_t n;
+    for (n = 0; p && n < p->nvd; n++) {
+        const VDraw *v = &p->vd[n];
+        const UbConsts *u = (const UbConsts *)(p->arena + v->ubc);
+        size_t at = u->at[1][0] - v->gpu;
+        if (!particle_draw(u)) continue;
+        for (; at + 12 <= v->len; at += 4 * 72) {
+            const float *s = (const float *)(p->vmem + v->cur + at);
+            if (s[0] == speed[0] && s[2] == speed[2]) return 1;
+        }
+    }
+    return 0;
+}
+
+static void particles_was(Rec *r, const Rec *p)
+{
+    /* The title's own step, however unevenly the two frames came: its clock goes on by that. */
+    const float step = (float)((double)(s_step_qpc ? s_step_qpc : r->period) / (double)qpf());
+    size_t n;
+    if (!r->adj) return;
+    for (n = 0; n < r->nvd; n++) {
+        VDraw *v = &r->vd[n];
+        const UbConsts *u = (const UbConsts *)(r->arena + v->ubc);
+        CSet *c = v->set >= 0 ? &r->sets[v->set] : NULL;
+        const float *cur;
+        float *adj;
+        int point = 0, unborn = 0;
+        if (!c || !c->lerp || !particle_draw(u)) continue;
+        v->blend = 0;
+        cur = (const float *)(r->arena + c->cur) + 4 * PARTICLE_CLOCK;
+        adj = r->adj + c->adj + 4 * PARTICLE_CLOCK;
+        memcpy(adj, cur, (CSET_FLOATS - 4 * PARTICLE_CLOCK) * sizeof *adj);
+        adj[3] -= step;
+        if (c->paired) {
+            const float *raw = (const float *)(p->arena + p->sets[c->partner].cur) + 4 * PARTICLE_NEAR;
+            adj[4 * (PARTICLE_NEAR - PARTICLE_CLOCK) + 3] = raw[3];
+        }
+        {
+            size_t at = (r->vmem_len + 15) & ~(size_t)15, pt = u->at[0][0] - v->gpu;
+            void *g = rec_grow(r->vmem, &r->vmem_cap, at + v->len, 1);
+            if (!g) return;
+            r->vmem = (uint8_t *)g;
+            memcpy(r->vmem + at, r->vmem + v->cur, v->len);
+            for (; pt + 72 <= v->len; pt += 72, point++) {
+                float *line = (float *)(r->vmem + at + pt + (u->at[3][0] - u->at[0][0]));
+                float *slope = (float *)(r->vmem + at + pt + (u->at[4][0] - u->at[0][0]));
+                if (!(point & 3)) unborn = 0;
+                if (((const float *)(r->vmem + v->cur + pt))[3] <= cur[3] - 0.5f * step) continue;
+                if (!(point & 3)) unborn = !particle_was(p, (const float *)(r->vmem + v->cur + pt + (u->at[1][0] - u->at[0][0])));
+                if (!unborn) {
+                    float *pos = (float *)(r->vmem + at + pt);
+                    const float *speed = (const float *)(r->vmem + v->cur + pt + (u->at[1][0] - u->at[0][0]));
+                    int e;
+                    for (e = 0; e < 3; e++) pos[e] -= (speed[e] - cur[e] * step) * step;
+                    pos[3] -= step;
+                }
+                line[0] += slope[0] * step;
+                line[1] = unborn ? NAN : line[1] + slope[1] * step;     /* its size: NAN is none (rec_vblend) */
+                if (unborn) slope[1] = NAN;
+                v->blend = v->solid = 1;
+            }
+            if (!v->blend) continue;
+            v->prev = (uint32_t)at;
+            r->vmem_len = at + v->len;
+        }
+    }
 }
 
 /* Before a replay at t: the blended vertex bytes of every draw that has them, written over its own in vbuf. */
@@ -4932,7 +5930,7 @@ static int rec_vblend(Rec *r, float t, SDL_GPUCommandBuffer *c)
             uint32_t f, floats = float_offsets(r, v, &offs);
             for (f = 0; f < floats; f++) {
                 float a = elem_get(pb, offs[f]), b = elem_get(cb, offs[f]);
-                if (!float_jumps(a, b)) elem_set(o, offs[f], a + (b - a) * t);
+                if (v->solid || !float_jumps(a, b)) elem_set(o, offs[f], a == a ? a + (b - a) * t : t < 1 ? 0 : b);
             }
         }
         at += (v->len + 15) & ~15u;
@@ -4958,7 +5956,7 @@ static void rec_snapshot(Rec *r, int slot);
 
 /* RECOMP_INTERP_DUMP=<file> (diagnostic): at every flip while <file>.req exists, the flip's constant sets and the
  * frame before's go to <file>.NNN: per frame int32 count, then per set u64 key, key2, int32 partner (-1: none),
- * u8 keyed, lerp, paired, pin, then the 768 floats and the 768 it blends from. */
+ * u8 keyed, lerp, paired, moved, then the 768 floats and the 768 it blends from. */
 static void rec_dump(const Rec *r, const Rec *p)
 {
     static const char *path = (const char *)-1;
@@ -4973,6 +5971,7 @@ static void rec_dump(const Rec *r, const Rec *p)
         char name[600];
         snprintf(name, sizeof name, "%s.%03u", path, seq);
         if (!(f = fopen(name, "wb"))) return;
+        setvbuf(f, NULL, _IOFBF, 8 << 20);      /* or writing it slows the game out of what is being looked for */
         fprintf(stderr, "[DUMP] %u %lld\n", seq++, (long long)((double)qpc() * 1e6 / (double)qpf()));
     }
     for (k = 0; k < 2; k++) {
@@ -4983,8 +5982,8 @@ static void rec_dump(const Rec *r, const Rec *p)
         for (i = 0; i < x->nsets; i++) {
             const CSet *c = &x->sets[i];
             int32_t partner = c->paired ? c->partner : -1;
-            fwrite(&c->key, 8, 1, f); fwrite(&c->key2, 8, 1, f); fwrite(&partner, 4, 1, f);
-            fwrite(&c->keyed, 1, 1, f); fwrite(&c->lerp, 1, 1, f); fwrite(&c->paired, 1, 1, f); fwrite(&c->pin, 1, 1, f);
+            fwrite(c->key, 8, 2, f); fwrite(&partner, 4, 1, f);
+            fwrite(&c->keyed, 1, 1, f); fwrite(&c->lerp, 1, 1, f); fwrite(&c->paired, 1, 1, f); fwrite(&c->moved, 1, 1, f);
             fwrite(x->arena + c->cur, 4, CSET_FLOATS, f);
             if (c->lerp) fwrite(x->adj + c->adj, 4, CSET_FLOATS, f);
             else fwrite(x->arena + c->cur, 4, CSET_FLOATS, f);
@@ -5003,9 +6002,15 @@ static void rec_end(const Surface *final)
     tick = s_tick_qpc;
     step = s_step_qpc;
     SDL_UnlockSpinlock(&s_tick_lock);
+    /* A slow step's frame can come just after the next step began. It is still the one missing between the previous
+     * frame's and this: taken for the new step's, it stood a step too late and the next had no time left, and the
+     * picture stopped and leapt. */
+    if (step && p && tick <= now && now - tick < step / 2 && s_flip_avg > step / 2 &&
+        tick - p->t_frame > step * 3 / 2 && tick - p->t_frame < step * 5 / 2) { tick -= step; }
     /* A step that began after the previous frame's and not in the future: else the flip time. */
     if (tick && tick <= now && (!p || tick > p->t_frame)) now = tick;
     else step = 0;
+    s_flip_moment = now;
     /* A frame that took more than 133 ms (a load in the middle of it) is not kept: its targets are a new
      * scene's, and keeping it here, as the title starts to catch up, slowed the catch-up. */
     if (s_rec_live && flip - s_rec_begun > freq * 2 / 15) { s_rec_live = 0; rec_invalidate(); }
@@ -5022,7 +6027,7 @@ static void rec_end(const Surface *final)
     if (step) {
         s_flip_lat -= s_flip_lat / 128;
         if (flip - now > s_flip_lat) s_flip_lat = flip - now;
-        if (s_flip_lat > step) s_flip_lat = step;
+        if (s_flip_lat > step * 3 / 2) s_flip_lat = step * 3 / 2;
         s_flip_avg += ((flip - now < step ? flip - now : step) - s_flip_avg) / 8;
     }
     /* The time between the two frames: whole steps when the title says when they began. */
@@ -5035,6 +6040,10 @@ static void rec_end(const Surface *final)
         if (only == (const char *)-1) only = getenv("RECOMP_INTERP_ONLY");
         rec_pair(r, only && (*only == 'v' || *only == 'n') ? NULL : p);
         rec_vpair(r, only && (*only == 'c' || *only == 'n') ? NULL : p);
+        lights_blend(r, only && *only == 'n' ? NULL : p);
+        placed_was(r, only && *only == 'n' ? NULL : p);
+        shades_was(r, only && *only == 'n' ? NULL : p);
+        if (p && !r->cut && !(only && (*only == 'v' || *only == 'n'))) particles_was(r, p);
     }
     rec_dump(r, p);
     rec_snapshot(r, s_rec_w);
@@ -5233,6 +6242,7 @@ static void rec_snapshot(Rec *r, int slot)
     SDL_GPUCopyPass *cp;
     size_t n, i;
     int ok = 1;
+    SDL_GPUTexture *seen[256] = { 0 };      /* by address: the same few hundred are bound again and again */
     copy_end();
     if (!cmd() || !(cp = SDL_BeginGPUCopyPass(s_cmd))) { r->bad = 1; return; }
     for (i = 0; i < (size_t)s_scratch_n; i++) s_scratch[i].written = 0;
@@ -5246,7 +6256,10 @@ static void rec_snapshot(Rec *r, int slot)
             if (o->kind == OP_SAMPLERS) {
                 const SDL_GPUTextureSamplerBinding *b = (const SDL_GPUTextureSamplerBinding *)(r->arena + o->a);
                 uint32_t q;
-                for (q = 0; q < o->b && ok; q++) ok &= snap_one(cp, b[q].texture, slot);
+                for (q = 0; q < o->b && ok; q++) {
+                    SDL_GPUTexture **s = &seen[((uintptr_t)b[q].texture >> 4 ^ (uintptr_t)b[q].texture >> 12) & 255];
+                    if (*s != b[q].texture) ok &= snap_one(cp, *s = b[q].texture, slot);
+                }
             }
         }
     }
@@ -5264,8 +6277,10 @@ static void rec_snapshot(Rec *r, int slot)
 static int rec_replay(Rec *r, float t)
 {
     static float mix[CSET_FLOATS];
+    static UbConsts where;
     SDL_GPUCommandBuffer *c = cmd();
-    size_t n, i, k = 0;
+    size_t n, i, k = 0, placed = 0, shade = 0;
+    uint32_t ps = 0;            /* a draw's own pixel constants, while others are pushed (shades_was) */
     if (!c) { REPLAY_FAIL("cmd"); return 0; }
     if (!rec_vblend(r, t, c)) { REPLAY_FAIL("vertex blend"); return 0; }
     s_replay++;
@@ -5347,12 +6362,23 @@ static int rec_replay(Rec *r, float t)
                         int e;
                         for (e = 0; e < CSET_FLOATS; e++)   /* equal (infinite ones too) stay as they are */
                             mix[e] = from[e] == cur[e] ? cur[e] : from[e] + (cur[e] - from[e]) * t;
+                        for (e = 0; e < CAMERA_ROWS; e++) mix[4 * (FLARE_CAMERA + e) + 3] += r->sets[k].bend[e] * t * (1.0f - t);
                         data = mix;
+                    }
+                    while (placed < r->nplaced && r->placed[placed].ubc < o->a) placed++;
+                    if (o->slot == 0 && placed < r->nplaced && r->placed[placed].ubc == o->a) {
+                        const Placed *w = &r->placed[placed];
+                        float *d = where.def[w->row];
+                        int e;
+                        memcpy(&where, data, sizeof where);
+                        for (e = 0; e < 12; e++) d[e] = w->was[e] + (d[e] - w->was[e]) * t;
+                        data = &where;
                     }
                     SDL_PushGPUVertexUniformData(c, o->slot, data, o->b);
                     break;
                 }
                 case OP_FUNI:
+                    if (o->slot == 1) ps = 0;
                     SDL_PushGPUFragmentUniformData(c, o->slot, r->arena + o->a, o->b);
                     break;
                 case OP_SAMPLERS: {
@@ -5366,6 +6392,16 @@ static int rec_replay(Rec *r, float t)
                 case OP_DRAWI:
                 case OP_DRAW:
                     if (o->sc.w <= 0 || o->sc.h <= 0) break;   /* writes nothing, as in flush_batch */
+                    while (shade < r->nshades && r->shades[shade].op < it->op0 + i) shade++;
+                    if (shade < r->nshades && r->shades[shade].op == it->op0 + i) {
+                        const Shade *w = &r->shades[shade];
+                        PSConsts mixed = *(const PSConsts *)(r->arena + (ps = w->ps));
+                        shade_blend(&mixed, &w->was, t);
+                        SDL_PushGPUFragmentUniformData(c, 1, &mixed, sizeof mixed);
+                    } else if (ps) {
+                        SDL_PushGPUFragmentUniformData(c, 1, r->arena + ps, sizeof(PSConsts));
+                        ps = 0;
+                    }
                     if (!vp_set || memcmp(&vp, &o->vp, sizeof vp)) { vp = o->vp; vp_set = 1; SDL_SetGPUViewport(rp, &vp); }
                     if (!sc_set || memcmp(&scs, &o->sc, sizeof scs)) { scs = o->sc; sc_set = 1; SDL_SetGPUScissor(rp, &scs); }
                     if (!blend_set || memcmp(&blend, &o->blend, sizeof blend)) {
@@ -5433,17 +6469,17 @@ static void interp_trace(const Rec *r, float t, int64_t cost, int shown)
  * way between their steps. */
 
 /* Frames in between may only use time the title does not: game behaviour must not change with the mod (the step
- * clock catches up for 133 ms and then drops time, and input is read at each step's start). The title's frame
- * flips s_flip_avg after its step begins, on average (measured with frames in between being made, so they raise it when they
- * get in its way); what is left of the step, less a quarter, buys frames at twice their measured cost (their GPU
- * time is not measured). At 4x scale and MSAA, frames made regardless slowed the race to 24 steps a second, the
- * car reaching 20 m/s a second late. 1: a frame may be made; 0: over budget, none made this step; -1: behind;
+ * clock catches up for 133 ms and then drops time, and input is read at each step's start). s_flip_avg, how long
+ * after its step began the title's frame flips, is measured with frames in between being made, so it already holds
+ * what they take from it: they are made until it nears the whole step and steps begin late for it. (Reserving a quarter of the step and twice
+ * each frame's cost on top left one frame a step at any frame limit: 35 images a second at 120 FPS, fewer than
+ * with the mod off.) 1: a frame may be made; 0: over budget, none made this step; -1: behind;
  * -2: over budget after some. */
 static int interp_budget(int64_t now)
 {
     static int64_t step_of;
     static int used;
-    int64_t tick, step, cost, spare;
+    int64_t tick, step;
     SDL_LockSpinlock(&s_tick_lock);
     tick = s_tick_qpc;
     step = s_step_qpc;
@@ -5452,16 +6488,41 @@ static int interp_budget(int64_t now)
     /* Behind: the next step is due already (catching up after a load). Nothing is presented, as with the mod
      * off: presenting here (a swapchain wait each) held the title's catch-up steps to 45 ms instead of 16, the
      * clock dropped 0.9 s instead of 0.5 at a race start, and the race came out differently. */
-    if (now >= tick + step) return -1;
+    if (now >= tick + step) return 0;
     if (tick != step_of) { step_of = tick; used = 0; }
-    cost = s_interp_cost > qpf() / 2000 ? s_interp_cost : qpf() / 2000;
-    spare = step - s_flip_avg - step / 4;
-    /* Over budget after frames in between this step: the last one stays up (-2). Presenting the pair's end frame
+    /* Over budget after frames in between this step: the last one stays up. Presenting the pair's end frame
      * here moved the shown moment to the pair's end, and at a high frame cap (the budget spent every step) every
      * later frame was held at t = 1: about 30 images a second at 240 FPS. */
-    if (spare < 2 * cost * (used + 1)) return used ? -2 : 0;
-    used++;
+    if (used && s_flip_avg > step - step / 8 && s_late_avg > step / 4) return 0;
+    used = 1;
     return 1;
+}
+
+/* The moment an image shows, on an even beat. Images come out unevenly (13 ms after one, 20 after the next: the thread
+ * that makes them is also drawing the title's step), but a display no faster than the frame limit shows them evenly.
+ * Moved as far as the time that made them, the picture shook from side to side in every turn. The beat follows
+ * `real`, and starts again from it after a gap. A faster display shows each when it comes: nothing to even out.
+ * RECOMP_INTERP_REFRESH=<Hz> stands in for the display's (recordings are played at 60). */
+static int64_t interp_beat(int64_t real)
+{
+    static int refresh;
+    static int64_t beat, last;
+    int limit = recomp_frame_limit_from_env();
+    int64_t step, off, n;
+    if (!refresh) {
+        const char *e = getenv("RECOMP_INTERP_REFRESH");
+        if (!e || (refresh = atoi(e)) <= 0) refresh = recomp_display_refresh();
+    }
+    if (limit > 0 && refresh > limit + limit / 4) return real;
+    step = interp_interval();
+    if (step < qpf() / refresh) step = qpf() / refresh;
+    n = last ? (real - last + step / 2) / step : 0;
+    beat += n * step;
+    off = real - beat;
+    if (!last || off > step * 3 / 4 || off < -step * 3 / 4) beat = real;
+    else beat += off / 8;
+    last = real;
+    return beat;
 }
 
 static int interp_present(FlipPacing *pacing)
@@ -5472,10 +6533,10 @@ static int interp_present(FlipPacing *pacing)
     int64_t now = qpc(), moment, start;
     float t;
     int ok;
-    if (s_rec_act < 0 || !s_rec[s_rec_act].valid) { WHY(0); interp_trace(NULL, 0, 0, 0); return 0; }
     if (xbox_FramebufferOverlay(&ovl)) { WHY(2); interp_trace(NULL, 0, 0, 0); return 0; }
+    if (s_rec_act < 0 || !s_rec[s_rec_act].valid) { WHY(0); interp_trace(NULL, 0, 0, 0); return interp_holding(); }
     r = &s_rec[s_rec_pend >= 0 ? s_rec_pend : s_rec_act];
-    moment = now - r->period - s_flip_lat - qpf() / 1000;
+    moment = interp_beat(now - r->period - s_flip_lat - qpf() / 1000);
     if (moment < s_moment) moment = s_moment;
     /* The next pair once the moment reaches its first frame. */
     if (s_rec_pend >= 0 && moment >= s_rec[s_rec_pend].t_frame - s_rec[s_rec_pend].period) {
@@ -5512,30 +6573,16 @@ static int interp_present(FlipPacing *pacing)
             if (shown_zero == r->t_frame) return 1;
             shown_zero = r->t_frame;
             fprintf(stderr, "[SC] %.3f sets %zu paired %u lerp %u cut %d | vdraws %zu nopartner %u same %u jumped %u "
-                    "bytes %u incoherent %u blended %u\n", r->t_frame * 1000.0 / (double)qpf(), r->nsets, r->stat_paired,
-                    r->stat_lerp, r->cut, r->nvd, r->vwhy[0], r->vwhy[1], r->vwhy[2], r->vwhy[3], r->vwhy[4], r->stat_vblend);
+                    "bytes %u incoherent %u blended %u placed %zu\n", r->t_frame * 1000.0 / (double)qpf(), r->nsets, r->stat_paired,
+                    r->stat_lerp, r->cut, r->nvd, r->vwhy[0], r->vwhy[1], r->vwhy[2], r->vwhy[3], r->vwhy[4], r->stat_vblend, r->nplaced);
             t = 0.0f;
             moment = r->t_frame;
             goto replay;
         }
     }
-    /* Over this step's budget with nothing shown in it: the pair's own last frame, once, then held, as with the mod
-     * off. Not the scanout: that is the title's newest frame, ahead of the pair, and the next frame in between would
-     * go back. Behind (-1) or with a frame in between up already (-2): nothing. */
-    if ((ok = interp_budget(now)) <= 0) {
-        static int64_t held;
-        WHY(1);
-        if (ok < 0) return 1;
-        if (held == r->t_frame) return 1;
-        held = r->t_frame;
-        s_moment = r->t_frame;
-        s_replay++;            /* the snapshot, not the stand-ins the last frame in between was drawn into */
-        view = r->final;
-        view.tex = scratch_view(r->final.tex);
-        s_rec_kind = 1; s_rec_t = 1.0f; s_rec_moment = r->t_frame;
-        if (!keep_surface(&view) || !present_kept_image(pacing)) { WHY(5); return 0; }
-        return 1;
-    }
+    /* Behind, or over this step's budget with a frame in between up already: that one stays. Not the scanout: it is
+     * the title's newest frame, ahead of the pair, and the next frame in between would go back. */
+    if (!interp_budget(now)) { WHY(1); return 1; }
     {   /* RECOMP_INTERP_FORCET=0|1 (diagnostic): every frame at one end of its pair. At 0 it must look like the
          * frame before, at 1 like the newest; anything else is a wrong pairing. */
         static float ft = -2;
@@ -5544,13 +6591,14 @@ static int interp_present(FlipPacing *pacing)
     }
 replay:
     /* Nothing moving: the frame as the title left it (its snapshot, not the stand-ins of the last replay). */
-    if (!r->stat_lerp && !r->stat_vblend) s_replay++;
+    if (!r->stat_lerp && !r->stat_vblend && !r->nplaced) s_replay++;
     else if (!rec_replay(r, t)) { WHY(4); rec_invalidate(); interp_trace(r, t, 0, 0); return 0; }
     view = r->final;
     view.tex = scratch_view(r->final.tex);
     s_rec_kind = 1; s_rec_t = t; s_rec_moment = moment;
     if (!keep_surface(&view) || !present_kept_image(pacing)) { WHY(5); interp_trace(r, t, 0, 0); return 0; }
-    interp_trace(r, t, qpc() - now, 1);
+    s_interp_shown = qpc();
+    interp_trace(r, t, s_interp_shown - now, 1);
     s_interp_cost += (qpc() - now - s_interp_cost) / 8;   /* a running average: interp_interval keeps to it */
     {   /* RECOMP_INTERP_TRACE=2: each frame's present time and the moment it shows, both in ms. Evenly
          * spaced moments that never go back are smooth motion; a repeated moment is a hold (late frame). */
@@ -5764,8 +6812,10 @@ void nv2a_d3d_tick(void)
         rec_outside_begin();
         /* A frame made while the title was busy may have just gone out: keep to the frame rate. */
         int too_soon = interp && s_rec_act >= 0 && qpc() - s_last_present_qpc < interp_interval() * 3 / 4;
-        if (!too_soon && !(interp && interp_present(&pacing)) && !present_kept_image(&pacing))
-            present_surface(s_shown, &pacing);
+        if (!too_soon && !(interp && interp_present(&pacing))) {
+            if (interp) s_moment = s_flip_moment;       /* the newest frame: those in between go on from it */
+            if (!present_kept_image(&pacing)) present_surface(s_shown, &pacing);
+        }
         pace_flip(&pacing);
         frame_csv(pacing.ticks);
         s_frame++;
@@ -5795,7 +6845,7 @@ void nv2a_d3d_tick(void)
         return;
     /* Frame interpolation shows the title's frames, a step behind: showing what is scanned out now would put
      * the newest frame between them. Loading screens, which do not flip, still get here. */
-    if (SDL_GetAtomicInt(&s_interp_on) && s_rec_act >= 0 && now - s_last_flip < 250)
+    if (SDL_GetAtomicInt(&s_interp_on) && (s_rec_act >= 0 || interp_holding()) && now - s_last_flip < 250)
         return;
     rec_outside_begin();
     XboxOverlay ovl;

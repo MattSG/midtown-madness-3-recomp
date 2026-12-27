@@ -46,11 +46,11 @@ int main(int argc, char **argv)
         assert(found);
     }
     /* The Mods page lists every mod once (the developer-only translation
-     * and interpolation switches aside), and a setting that needs a switch shows only while it is on. */
+     * switch aside), and a setting that needs a switch shows only while it is on. */
     for (int m = 0; m < MM3_MOD_COUNT; ++m) {
         int n = 0;
         for (const Option &o : g_options) n += o.env == mm3_mods[m].env;
-        assert(n == (m == MM3_MOD_TRANSLATION || m == MM3_MOD_INTERP ? 0 : 1));
+        assert(n == (m == MM3_MOD_TRANSLATION ? 0 : 1));
     }
     auto option = [](const char *env) -> Option & {
         for (Option &o : g_options) if (o.env == env) return o;
