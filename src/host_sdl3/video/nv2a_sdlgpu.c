@@ -896,9 +896,14 @@ static void texdesc_add(SDL_GPUTexture *t, const SDL_GPUTextureCreateInfo *ci)
 
 static const TexDesc *texdesc_find(const SDL_GPUTexture *t)
 {
+    /* Asked for all 13 samplers of every draw kept for frame interpolation: where each texture was last found,
+     * checked before use, as the search alone took 3 ms a frame in a dense street. */
+    static uint32_t memo[4096];
+    uint32_t *at = &memo[(uint32_t)((uintptr_t)t >> 4) * 2654435761u >> 20];
     size_t i;
+    if (*at < s_texdesc_n && s_texdesc[*at].tex == t) return &s_texdesc[*at];
     for (i = s_texdesc_n; i-- > 0;)
-        if (s_texdesc[i].tex == t) return &s_texdesc[i];
+        if (s_texdesc[i].tex == t) { *at = (uint32_t)i; return &s_texdesc[i]; }
     return NULL;
 }
 
