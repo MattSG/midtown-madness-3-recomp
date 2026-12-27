@@ -206,6 +206,37 @@ static void flare_contract(float aspect) {
     r = box(590, 610, 100, 120, aspect, 1, 1, 333);
     close_float((r.x[0] + r.x[1]) * 0.5f, 600);
 }
+/* Without a minimap: before a race's first one, lamp glows and name tags keep
+ * their projected centre and the fly-by caption stays centred; after it, the
+ * mission-end letterbox bars span the width and split button caps stay joined. */
+static void no_minimap_contract(float aspect) {
+    float n = (4.0f / 3.0f) / aspect, p[8][4];
+    const uint32_t idx[12] = {0,1,2,0,2,3,4,5,6,4,6,7};
+    Result a, b;
+    seed(); s_hud_prev = 0;
+    a = box(-48, 813, -385, 476, aspect, 1, 0, 700);        /* glow */
+    close_float((a.x[0] + a.x[1]) * 0.5f, 382.5f); close_float(a.x[1] - a.x[0], 861*n);
+    quad(p, 179, 300, 333, 365); quad(p+4, 300, 434, 333, 365);
+    a = draw(p, 8, idx, 12, 0, aspect, 1, 0, 701);          /* caption */
+    close_float(a.x[0], 320 + (179-320)*n); close_float(a.x[5], 320 + (434-320)*n);
+    a = box(206, 222, 180, 196, aspect, 1, 0, 702);         /* tag marker, text */
+    quad(p, 170, 210, 160, 176); quad(p+4, 210, 258, 160, 176);
+    b = draw(p, 8, idx, 12, 0, aspect, 1, 0, 703);
+    close_float((a.x[0] + a.x[1]) * 0.5f, 214); close_float((b.x[0] + b.x[5]) * 0.5f, 214);
+    box(50, 178, 320, 448, aspect, 1, 0, map_base);
+    mm3_hud_hooks.frame(); mm3_hud_hooks.frame();
+    quad(p, 0.53125f, 640.53125f, 0.53125f, 60.5f);         /* both bars, one draw */
+    quad(p+4, 0.53125f, 640.53125f, 420.5f, 480.53125f);
+    a = draw(p, 8, idx, 12, 0, aspect, 1, 0, 501);
+    close_float(a.x[0], 0.53125f); close_float(a.x[1], 640.53125f);
+    close_float(a.x[4], 0.53125f); close_float(a.x[5], 640.53125f);
+    a = box(444, 460, 230, 486, aspect, 1, 0, 704);
+    b = box(460, 640, 230, 486, aspect, 1, 0, 705);
+    close_float(a.x[0], 320 + (444-320)*n); close_float(a.x[1], b.x[0]);
+    mm3_hud_set_edge(1); mm3_hud_hooks.frame();             /* next race */
+    a = box(206, 222, 180, 196, aspect, 1, 0, 702);
+    close_float((a.x[0] + a.x[1]) * 0.5f, 214);
+}
 int main(void) {
     assert(mm3_hud_hooks.vertex_alignment == mm3_render_vertex_alignment);
     static const float aspects[] = {1.6f, 16.0f/9.0f, 21.0f/9.0f};
@@ -213,7 +244,8 @@ int main(void) {
     for (i = 0; i < sizeof aspects/sizeof aspects[0]; ++i) {
         map_contract(aspects[i]); pause_contract(aspects[i]); route_contract(aspects[i]);
         offset_contract(aspects[i]); flare_contract(aspects[i]);
+        no_minimap_contract(aspects[i]);
     }
-    puts("PASS overlay: common map/marker anchor, centred pause caps, mixed route/HUD/dimmer draws, private UV cleanup, half-pixel full-screen quads, scene sprites and mod gating");
+    puts("PASS overlay: common map/marker anchor, centred pause caps, mixed route/HUD/dimmer draws, private UV cleanup, half-pixel full-screen quads, scene sprites, fly-by glows, mission-end bars and mod gating");
     return 0;
 }

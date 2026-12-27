@@ -33,6 +33,12 @@ static int s_frame_world;           /* the race scene's composite is drawn */
  * from its middle. The title's explicit pause state handles the first paused
  * frame; map resource identities still establish anchors for zoomed maps. */
 static int s_hud_seen, s_hud_prev;
+/* Until a race's first minimap there is no HUD and no menu: single quads are
+ * lamp glows and name-tag markers, which keep their projected position, and
+ * text centred on the last of those is its tag. The fly-by's caption is
+ * neither and stays centred. */
+static volatile LONG s_race_hud_shown;
+static float s_sprite_x;
 static int s_frame_map_anchor;
 static volatile LONG s_frame_map_valid;
 
@@ -85,6 +91,7 @@ static int world_tag_draw(float lo, float hi, float ylo, float yhi, uint32_t tex
 
 void mm3_hud_set_edge(int on)
 {
+    s_race_hud_shown = 0;
     if (!on) {
         InterlockedExchange(&s_edge_hud, 0);
         InterlockedExchange(&s_frame_map_valid, 0);
@@ -185,7 +192,9 @@ static void frame(void)
     s_frame_bg_tex = 0;
     s_frame_world = 0;
     s_frame_tag_window = 1;
+    s_sprite_x = -1e30f;
     s_hud_prev = s_hud_seen;
+    if (s_hud_seen) s_race_hud_shown = 1;
     s_hud_seen = 0;
     InterlockedExchange(&s_frame_map_valid, 0);
 }
@@ -226,6 +235,14 @@ static void audit_squeeze(const NvOverlayDraw *d, float xlo, float xhi, float yl
     fprintf(stderr, "[WS_SQUEEZE] tex=%08X box=%.3f,%.3f,%.3f,%.3f of %.0fx%.0f lands=%.1f..%.1f textured=%d reads_wide=%d pause=%d hud=%d,%d\n",
             d->tex, xlo, xhi, ylo, yhi, d->gw, d->gh, lo, hi, d->textured, d->reads_wide,
             mm3_pause_ui_active(), s_hud_prev, s_hud_seen);
+}
+
+static int intro_sprite(const NvOverlayDraw *d, float xlo, float xhi)
+{
+    float x = (xlo + xhi) * 0.5f;
+    if (s_race_hud_shown) return 0;
+    if (d->ni == 6) s_sprite_x = x;
+    return fabsf(x - s_sprite_x) < 1.0f;
 }
 
 static int place(const NvOverlayDraw *d, float *dx, float *squeeze, float *shift)
@@ -292,9 +309,11 @@ static int place(const NvOverlayDraw *d, float *dx, float *squeeze, float *shift
                 s_frame_tag_window = 0;
                 if (InterlockedCompareExchange(&s_frame_map_valid, 0, 0))
                     *shift = (float)s_frame_map_anchor * (1.0f - narrow);
-            } else if (!s_hud_prev && !s_hud_seen) {
+            } else if (!s_hud_prev && !s_hud_seen && !(wide_x && tall) &&
+                       !intro_sprite(d, xlo, xhi)) {
                 /* Post-race controls hidden behind no minimap share one
-                 * centred transform, including their separate cap draws. */
+                 * centred transform, including their separate cap draws.
+                 * The letterbox bars at a mission end still span the width. */
             } else if (world_tag_draw(xlo, xhi, ylo, yhi, d->tex)) {
                 follow = 1;
                 use_dx = dx && hud_split(d->pos, d->count, d->idx, d->lo, d->ni,
