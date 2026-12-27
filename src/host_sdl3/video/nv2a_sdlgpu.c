@@ -4832,7 +4832,23 @@ static RowWas *row_near(RowWas *rows, RowWas **near_, const float *cur, int add)
 static void rows_follow(Rec *r, const Rec *p, RowWas *rows)
 {
     size_t n, m;
-    int e;
+    int e, k;
+    /* A car in a crash: its dents and textures changed all at once, and with every part of it refused none knew how it
+     * moved. The same shape within a length and a half of its partner and turned as it was is that part. */
+    for (n = 0; n < r->nsets; n++) {
+        const CSet *c = &r->sets[n], *was = c->paired ? &p->sets[c->partner] : NULL;
+        if (!was || !c->refused || (c->key[0] != was->key[0] && c->key[2] != was->key[2])) continue;
+        for (e = 0; e + 12 <= CSET_FLOATS; e += 4) {
+            const float *a = (const float *)(r->arena + c->cur) + e, *b = (const float *)(p->arena + was->cur) + e;
+            float *adj = r->adj + n * CSET_FLOATS + e;
+            int same = 1;
+            if (!c->reads[e / 4] || !rows_turn(a) || !rows_turn(b) || row_small(a) || row_small(b)) continue;
+            for (k = 0; k < 12; k += 4)
+                same &= fabsf(a[k + 3] - b[k + 3]) < 1.5f && a[k] * b[k] + a[k + 1] * b[k + 1] + a[k + 2] * b[k + 2] > 0.99f;
+            for (k = 0; k < 12 && same; k += 4) if (!memcmp(adj + k, a + k, 16)) memcpy(adj + k, b + k, 16);
+            e += 8;
+        }
+    }
     for (n = 0; n < r->nsets; n++) {
         const CSet *c = &r->sets[n];
         const float *cur = (const float *)(r->arena + c->cur), *raw;
@@ -4842,6 +4858,7 @@ static void rows_follow(Rec *r, const Rec *p, RowWas *rows)
         for (e = 0; e < CSET_FLOATS; e += 4) {
             float d = cur[e + 3] - raw[e + 3];
             int with = 0;       /* 1: goes with another; 2: and turned as it did */
+            const float *body = NULL, *body_was = NULL;     /* a refused one beside it, whose move is known */
             if (!c->reads[e / 4]) continue;
             if (memcmp(adj + e, cur + e, 16) || !memcmp(raw + e, cur + e, 16) || !row_unit(cur + e) || !row_unit(raw + e) ||
                 (row_small(cur + e) && row_small(raw + e)))     /* a person's arm bent the wrong way */
@@ -4849,7 +4866,9 @@ static void rows_follow(Rec *r, const Rec *p, RowWas *rows)
             for (m = n > BODY_WINDOW ? n - BODY_WINDOW : 0; m < r->nsets && m <= n + BODY_WINDOW && with < 2; m++) {
                 const float *b = (const float *)(r->arena + r->sets[m].cur) + e, *was = r->adj + m * CSET_FLOATS + e;
                 if (!r->sets[m].reads[e / 4] || !row_unit(b) || !memcmp(b, was, 16)) continue;
-                if (!(fabsf(b[3] - cur[e + 3]) < 3.0f) || !(fabsf(b[3] - was[3] - d) < 0.3f)) continue;
+                if (!(fabsf(b[3] - cur[e + 3]) < 3.0f)) continue;
+                if (!body && r->sets[m].refused && m + PAIR_WINDOW >= n && m <= n + PAIR_WINDOW) { body = b; body_was = was; }
+                if (!(fabsf(b[3] - was[3] - d) < 0.3f)) continue;
                 if (!memcmp(b, cur + e, 12) && !memcmp(was, raw + e, 12)) with = 2;
                 else if (m + PAIR_WINDOW >= n && m <= n + PAIR_WINDOW) with = 1;
             }
@@ -4859,6 +4878,8 @@ static void rows_follow(Rec *r, const Rec *p, RowWas *rows)
                 adj[e + 3] = raw[e + 3];
                 if (w && !w->lead[0]) { memcpy(w->prev[0], adj + e, 16); w->lead[0] = 1; }
             }
+            /* A wheel of that car, taken for the one across from it: as far as the body went. */
+            else if (body && c->key[0] != p->sets[c->partner].key[0]) adj[e + 3] -= body[3] - body_was[3];
         }
     }
 }
@@ -5151,7 +5172,7 @@ void nv2a_sdlgpu_tick_started(double start, double step)
      * slowly. Measured here, at every step: the flips the renderer keeps miss some, and by the gaps between
      * flips or the step clock's own periods a title that has fallen behind looks on time. */
     if (SDL_GetAtomicInt(&s_interp_on) && sp > 0) {
-        static int streak;
+        static int streak, calm;
         int late;
         streak = now - st > sp ? streak + 1 : 0;
         late = streak > 8;
@@ -5170,9 +5191,13 @@ void nv2a_sdlgpu_tick_started(double start, double step)
                 s_interp_off_until = now + s_interp_backoff * qpf();
                 fprintf(stderr, "[INTERP] %d of %d steps late: paused for %d s (graphics settings too heavy for "
                         "frames in between)\n", s_win_late, s_win_flips, s_interp_backoff);
-                if (s_interp_backoff < 60) s_interp_backoff *= 2;
+                if (s_interp_backoff < 20) s_interp_backoff *= 2;
                 s_interp_room = 32;
+                calm = 0;
             }
+            /* Ten seconds without trouble: it was something else on the computer. The next pause is short again. */
+            if (s_win_late || now < s_interp_off_until) calm = 0;
+            else if (++calm >= 10) s_interp_backoff = 5;
             s_win_late = s_win_flips = 0;
         }
     }
@@ -5344,7 +5369,7 @@ static void rec_vpair(Rec *r, const Rec *p)
                 const VDraw *c = &p->vd[po[p0 + q]];
                 const float *prev = (const float *)(p->vmem + c->cur);
                 float d = 0;
-                if (still[q - p0]) continue;
+                if (still[q]) continue;
                 for (e = 0; e < words && d < best_d; e++) {
                     float x = packed ? fabsf((float)((const int16_t *)cur)[e] - (float)((const int16_t *)prev)[e])
                                      : fabsf(cur[e] - prev[e]);
@@ -6477,7 +6502,7 @@ static void interp_trace(const Rec *r, float t, int64_t cost, int shown)
  * -2: over budget after some. */
 static int interp_budget(int64_t now)
 {
-    static int64_t step_of;
+    static int64_t step_of, last;
     static int used;
     int64_t tick, step;
     SDL_LockSpinlock(&s_tick_lock);
@@ -6492,9 +6517,12 @@ static int interp_budget(int64_t now)
     if (tick != step_of) { step_of = tick; used = 0; }
     /* Over budget after frames in between this step: the last one stays up. Presenting the pair's end frame
      * here moved the shown moment to the pair's end, and at a high frame cap (the budget spent every step) every
-     * later frame was held at t = 1: about 30 images a second at 240 FPS. */
-    if (used && s_flip_avg > step - step / 8 && s_late_avg > step / 4) return 0;
+     * later frame was held at t = 1: about 30 images a second at 240 FPS. One every half step all the same: none at
+     * all until the next step stopped the picture for 30 ms at a time in a crowded race. */
+    if (used && s_flip_avg > step - step / 8 && s_late_avg > step / 4 &&
+        now - last < step * 7 / 16) return 0;
     used = 1;
+    last = now;
     return 1;
 }
 
@@ -6599,7 +6627,11 @@ replay:
     if (!keep_surface(&view) || !present_kept_image(pacing)) { WHY(5); interp_trace(r, t, 0, 0); return 0; }
     s_interp_shown = qpc();
     interp_trace(r, t, s_interp_shown - now, 1);
-    s_interp_cost += (qpc() - now - s_interp_cost) / 8;   /* a running average: interp_interval keeps to it */
+    {   /* A running average: interp_interval keeps to it. One that hung (1.6 s, the computer busy) counts as a step: at its
+         * own length none was ever due again, and the average stayed. */
+        int64_t cost = qpc() - now;
+        s_interp_cost += ((cost < r->period ? cost : r->period) - s_interp_cost) / 8;
+    }
     {   /* RECOMP_INTERP_TRACE=2: each frame's present time and the moment it shows, both in ms. Evenly
          * spaced moments that never go back are smooth motion; a repeated moment is a hold (late frame). */
         static int each = -1;
