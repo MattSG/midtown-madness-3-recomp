@@ -1864,7 +1864,7 @@ static Surface *surface_get(uint32_t va, uint32_t pitch, uint32_t fmt,
     s->phys = p; s->va = va; s->pitch = pitch; s->bpp = bpp;
     s->w = w; s->h = h; s->color_fmt = fmt; s->swizzled = swizzled;
     s->sy = s_scale;
-    s->sx = (!swizzled && w == GUEST_W && h == GUEST_H) ? s_scale * widen() : s_scale;
+    s->sx = (!swizzled && s_aa_x == 1 && w == GUEST_W && h == GUEST_H) ? s_scale * widen() : s_scale;
     s->iw = (uint32_t)(w * s->sx + 0.5f);
     s->ih = (uint32_t)(h * s->sy + 0.5f);
     s->tex = make_texture(s->iw, s->ih, 1, 0, SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM, USAGE_TARGET);
@@ -1961,8 +1961,11 @@ static int bind_targets(const NvD3DState *st, int want_depth, Surface **out,
         h = 1u << ((fmt >> 24) & 0xF);
         s_aa_x = s_aa_y = 1;
     } else {
-        w = (st->clip_x + st->clip_w) * s_aa_x;
-        h = (st->clip_y + st->clip_h) * s_aa_y;
+        /* The executor's clip is in samples already (surface_apply_clip in nv2a_pb_exec.c). Scaled again here,
+         * an anti-aliased target was four times its size: cleared, copied and compared as such, over whatever
+         * the title keeps in the memory behind it. */
+        w = st->clip_x + st->clip_w;
+        h = st->clip_y + st->clip_h;
     }
     if (!w || !h || w > 4096 || h > 4096)
         return 0;
@@ -1973,7 +1976,7 @@ static int bind_targets(const NvD3DState *st, int want_depth, Surface **out,
         if (s) surface_sync(s, 0);
     }
     if (want_depth && st->zeta_addr && ((fmt >> 4) & 0xF)) {
-        float wx = (w == GUEST_W && h == GUEST_H) ? s_scale * widen() : s_scale;
+        float wx = (s_aa_x == 1 && w == GUEST_W && h == GUEST_H) ? s_scale * widen() : s_scale;
         uint32_t iw = s ? s->iw : (uint32_t)(w * wx + 0.5f);
         uint32_t ih = s ? s->ih : (uint32_t)(h * s_scale + 0.5f);
         d = depth_get(st->zeta_addr, iw, ih);
@@ -2264,8 +2267,9 @@ static int wclip_scissored(const NvD3DState *st)
 static SDL_Rect scissor_rect(const NvD3DState *st, uint32_t gw, uint32_t gh)
 {
     SDL_Rect r;
-    uint32_t x0 = st->clip_x, y0 = st->clip_y;
-    uint32_t x1 = st->clip_x + st->clip_w, y1 = st->clip_y + st->clip_h;
+    /* In pixels: the clip counts samples, the window clip and gw/gh do not. */
+    uint32_t x0 = st->clip_x / s_aa_x, y0 = st->clip_y / s_aa_y;
+    uint32_t x1 = (st->clip_x + st->clip_w) / s_aa_x, y1 = (st->clip_y + st->clip_h) / s_aa_y;
     if (wclip_scissored(st) && (st->wclip_mask & 1)) {
         uint32_t h = st->wclip_h[0], v = st->wclip_v[0];
         if (x0 < (h & 0xFFF)) x0 = h & 0xFFF;
@@ -4081,8 +4085,10 @@ static Surface *scan_surface(uint32_t va, uint32_t pitch)
             }
         }
     }
-    if (!s || s->pitch != pitch)
+    if (!s || s->pitch != pitch) {
+        s_aa_x = s_aa_y = 1;            /* what is scanned out has one sample a pixel; a draw binds its own */
         s = surface_get(va, pitch, bpp == 4 ? 0x5 : 0x3, w, h, 0);
+    }
     if (s) surface_sync(s, 1);
     return s;
 }

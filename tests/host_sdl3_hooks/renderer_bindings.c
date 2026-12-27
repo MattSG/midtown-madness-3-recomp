@@ -350,6 +350,26 @@ static void test_renderer_caches(void)
     puts("PASS: texture identity, kick-time content changes and vertex uniform revisions");
 }
 
+static void test_aa_extent(void)
+{
+    NvD3DState st = draw_state();
+    Surface *s;
+    Depth *d;
+    uint32_t gw, gh;
+    st.surface_format = 0x2028;             /* A8R8G8B8, Z24S8, 2x2 samples a pixel */
+    st.color_addr = 0x50000; st.color_pitch = 64 * 4;
+    st.clip_x = st.clip_y = 0;
+    st.clip_w = st.clip_h = 64;             /* samples: 32x32 pixels */
+    CHECK(bind_targets(&st, 0, &s, &d, &gw, &gh));
+    CHECK(s->w == 64 && s->h == 64 && gw == 32 && gh == 32);
+    CHECK(s->w * s->bpp <= s->pitch);
+    {
+        SDL_Rect r = scissor_rect(&st, gw, gh);
+        CHECK(r.x == 0 && r.y == 0 && (uint32_t)r.w == s->iw && (uint32_t)r.h == s->ih);
+    }
+    puts("PASS: an anti-aliased target has the size the title gave it");
+}
+
 static void test_texture_probe(void)
 {
     NvD3DTexture t = {0};
@@ -601,6 +621,7 @@ int main(int argc, char **argv)
     else if (!strcmp(argv[1], "failures")) test_failures();
     else if (!strcmp(argv[1], "ps_bindings")) test_ps_bindings();
     else if (!strcmp(argv[1], "renderer_caches")) test_renderer_caches();
+    else if (!strcmp(argv[1], "aa_extent")) test_aa_extent();
     else if (!strcmp(argv[1], "texture_probe")) test_texture_probe();
     else if (!strcmp(argv[1], "surface_chain")) test_surface_chain();
     else if (!strcmp(argv[1], "ps_reset")) test_ps_reset();
