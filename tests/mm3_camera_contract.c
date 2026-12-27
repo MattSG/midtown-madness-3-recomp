@@ -32,7 +32,7 @@ void sub_001EEC53_original(void) {
     memcpy(captured, (const void *)XBOX_PTR(g_esp + 4), sizeof captured);
     g_esp += 60; /* Native RET 56. */
 }
-static float culled_aspect;
+static float culled_aspect, culled_fovy;
 void sub_000F3F93_original(void);
 void sub_0022888A_original(void);
 #include "mods.h"
@@ -45,11 +45,12 @@ int mm3_mod_on(int mod) {
 #include "production_widescreen.c"
 #include "camera_math.c"
 #include "slot_publish.c"
-void sub_000F3F93_original(void) { culled_aspect = MEMF(camera + 0x1FA8); }
-void sub_0022888A_original(void) { culled_aspect = MEMF(camera + 0x1FA8); }
+static void see(void) { culled_aspect = MEMF(camera + 0x1FA8); culled_fovy = MEMF(camera + 0x1FA4); }
+void sub_000F3F93_original(void) { see(); MEMF(camera + 0x1E50) = 9.0f; }
+void sub_0022888A_original(void) { see(); }
 
-/* Culling sees a wider view while frames in between are drawn; the camera's own aspect is as it was after,
- * and a square environment map's is left alone. */
+/* Culling sees a wider and higher view while frames in between are drawn; the camera's own view is as it was
+ * after, its corners too, and a square environment map's is left alone. */
 static void check_culling(void) {
     static void (*const cull[2])(void) = {sub_000F3F93, sub_0022888A};
     uint32_t esp = g_esp, ecx = g_ecx;
@@ -58,13 +59,17 @@ static void check_culling(void) {
             for (int wide = 0; wide < 2; ++wide) {
                 float aspect = wide ? 1.6f : 1.0f;
                 interpolating = on;
-                MEMF(camera + 0x1FA8) = aspect;
+                MEMF(camera + 0x1FA8) = aspect; MEMF(camera + 0x1FA4) = 0.9f;
+                MEMF(0x385088) = 0.5f; MEMF(camera + 0x1E50) = 0;
                 g_esp = stack; MEM32(stack + 4) = camera;
                 g_ecx = 0x15000; MEM32(0x15000 + 8) = camera;
                 culled_aspect = 0;
                 cull[k]();
-                assert(culled_aspect == (on && wide ? aspect * 1.15f : aspect));
-                assert(MEMF(camera + 0x1FA8) == aspect);
+                float high = tanf(culled_fovy * 0.5f) / tanf(0.45f), across = high * culled_aspect / aspect;
+                assert(fabsf(high - (on && wide ? 2.5f : 1.0f)) < 1e-4f);
+                assert(fabsf(across - (on && wide ? 1.15f : 1.0f)) < 1e-4f);
+                assert(MEMF(camera + 0x1FA8) == aspect && MEMF(camera + 0x1FA4) == 0.9f);
+                if (!k && on && wide) assert(MEMF(camera + 0x1E50) == atanf(0.45f));
             }
     interpolating = 0; g_esp = esp; g_ecx = ecx;
 }

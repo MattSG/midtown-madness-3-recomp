@@ -255,30 +255,47 @@ void sub_0025968E(void)
 /* Frame interpolation draws the newest step's objects as seen from part way back
  * to the step before. In a turn that view reaches past the newest one's edge,
  * where the game had already left the buildings out: sky flashed at the side of
- * the screen. The camera's culling planes (0xF3F93) and the city's (0x22888A)
- * are built for a view 15% wider, about 4 degrees a side; the picture is not. */
-static float cull_wider(uint32_t camera)
+ * the screen. At speed the road under the camera was gone the same way: a black
+ * strip along the bottom. The camera's culling planes (0xF3F93) and the city's
+ * (0x22888A) are built for a view 15% wider, about 4 degrees a side, and 2.5 times
+ * as high, down to some 50 degrees; the picture is not. */
+typedef struct { float fovy, aspect; } CullView;
+static CullView cull_wider(uint32_t camera)
 {
-    float aspect = camera ? MEMF(camera + 0x1FA8) : 0.0f;
-    if (!mm3_mod_on(MM3_MOD_INTERP) || !(aspect > 1.2f)) return 0.0f;   /* not square environment maps */
-    MEMF(camera + 0x1FA8) = aspect * 1.15f;
-    return aspect;
+    CullView was = { 0.0f, 0.0f };
+    float fovy = camera ? MEMF(camera + 0x1FA4) : 0.0f, aspect = camera ? MEMF(camera + 0x1FA8) : 0.0f;
+    if (!mm3_mod_on(MM3_MOD_INTERP) || !(aspect > 1.2f) || !(fovy > 0.1f && fovy < 2.5f))
+        return was;                                     /* not square environment maps */
+    was.fovy = fovy;
+    was.aspect = aspect;
+    MEMF(camera + 0x1FA4) = 2.0f * atanf(tanf(fovy * 0.5f) * 2.5f);
+    MEMF(camera + 0x1FA8) = aspect * 1.15f / 2.5f;      /* the planes' width is the height's times this */
+    return was;
+}
+
+static void cull_restore(uint32_t camera, CullView was)
+{
+    if (!was.aspect) return;
+    MEMF(camera + 0x1FA4) = was.fovy;
+    MEMF(camera + 0x1FA8) = was.aspect;
 }
 
 extern void sub_000F3F93_original(void);
 void sub_000F3F93(void)
 {
     uint32_t camera = MEM32(g_esp + 4);
-    float aspect = cull_wider(camera);
+    CullView was = cull_wider(camera);
     sub_000F3F93_original();
-    if (aspect) MEMF(camera + 0x1FA8) = aspect;
+    cull_restore(camera, was);
+    /* The view's corners (0xF368F) come from this, also outside culling. */
+    if (was.aspect) MEMF(camera + 0x1E50) = atanf(was.fovy * MEMF(0x385088));
 }
 
 extern void sub_0022888A_original(void);
 void sub_0022888A(void)
 {
     uint32_t camera = MEM32(g_ecx + 8);
-    float aspect = cull_wider(camera);
+    CullView was = cull_wider(camera);
     sub_0022888A_original();
-    if (aspect) MEMF(camera + 0x1FA8) = aspect;
+    cull_restore(camera, was);
 }
