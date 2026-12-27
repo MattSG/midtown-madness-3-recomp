@@ -36,7 +36,8 @@ PAL_FPS = "60"
 PAUSE_FLAG = 0x00429DB2   # the game's own pause singleton (see src/mods/pause_hold.c)
 SUITES = "menus cars paints drive conditions missions gfx lamps".split()
 # Menu tour scripts, from the main menu with the cursor on the first item. Tokens: a button (optionally
-# "button:seconds" to wait), or "!name" to capture and check a screen. "b" goes back.
+# "button:seconds" to wait), or "!name" to capture and check a screen. "b" goes back. The bonus movie
+# opens on black until 0.3 s and again at 4.0-4.4 s, so its capture waits past both.
 TOUR = {
     "main": "!main",
     "undercover": "a:3 !list down !list-2 b",
@@ -45,7 +46,7 @@ TOUR = {
                    "b b b b",
     "multiplayer": "down down a:3 !multiplayer b",
     "options": "down down down a:3 !options a:3 !game-setup b down a:3 !controller b down a:3 !sound b down a:3 !records b "
-               "down a:4 !credits b:3 down a:4 !bonus-movie b:3 down a:3 !demos b",
+               "down a:4 !credits b:3 down a:7 !bonus-movie b:3 down a:3 !demos b",
     "profiles": "down down down down a:3 !profiles b",
 }
 

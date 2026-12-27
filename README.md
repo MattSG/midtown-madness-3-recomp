@@ -74,6 +74,8 @@ game code matches; the builder checks before building.
 The launcher covers display, graphics, audio, network, controls and mods.
 F11 or Alt+Enter toggles fullscreen.
 
+- Up to four controllers join as you connect them, for split screen; each keeps
+  its player if another is unplugged. **Controllers in use** fixes the number.
 - **Use keyboard and mouse** to drive without a controller (arrows, R/F gears,
   Space handbrake, C camera).
 - **Menu keys and mouse** to click through game menus.

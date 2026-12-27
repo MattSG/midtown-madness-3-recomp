@@ -1,7 +1,8 @@
 /**
  * SDL3 gamepads as the runtime's host pad provider (xbox_InputSetHostPadProvider).
  *
- * Port n is the n-th gamepad SDL lists; hot plugging and rumble. The toolkit
+ * A gamepad takes the lowest free port and keeps it until it is unplugged, so
+ * one player's controller dropping out never moves another's; rumble. The toolkit
  * maps the raw pad to the Xbox pad (RECOMP_PADMAP) and merges the keyboard.
  * Taken from the MattSG fork's src/input/xinput_device.c. The window that
  * pumps SDL events (host_sdl3/video/fb_window_sdl.c) keeps the state current.
@@ -18,8 +19,7 @@
 #endif
 #include <SDL3/SDL.h>
 
-/* SDL3 gamepads as XInput ports: port n is the n-th gamepad SDL lists. The
- * framebuffer window's thread pumps SDL events, which keeps the state
+/* SDL3 gamepads as XInput ports. The framebuffer window's thread pumps SDL events, which keeps the state
  * current; SDL locks its joystick state, so reading it here is safe. */
 static SDL_Gamepad *g_sdl_pads[XBOX_MAX_CONTROLLERS];
 static XINPUT_GAMEPAD g_sdl_last[XBOX_MAX_CONTROLLERS];
@@ -47,9 +47,29 @@ static void pad_unlock(void)
     SDL_UnlockMutex(s_pad_lock);
 }
 
+/* Seat every gamepad that has no port yet on the lowest free one. */
+static void seat_pads(void)
+{
+    int count = 0;
+    SDL_JoystickID *ids = SDL_GetGamepads(&count);
+    for (int i = 0; ids && i < count; i++) {
+        SDL_Gamepad *pad;
+        int port, taken = 0, free_port = -1;
+        for (port = XBOX_MAX_CONTROLLERS - 1; port >= 0; port--) {
+            if (!g_sdl_pads[port])
+                free_port = port;
+            else if (SDL_GetGamepadID(g_sdl_pads[port]) == ids[i])
+                taken = 1;
+        }
+        if (!taken && free_port >= 0 && (pad = SDL_OpenGamepad(ids[i])) != NULL)
+            g_sdl_pads[free_port] = pad;
+    }
+    SDL_free(ids);
+}
+
 static SDL_Gamepad *sdl_pad(DWORD port)
 {
-    static Uint64 next_scan[XBOX_MAX_CONTROLLERS];
+    static Uint64 next_scan;
 #if defined(_WIN32) && !defined(XBOXRECOMP_SDL3)
     /* The Direct3D 11 window is a Win32 one, so nothing pumps SDL events:
      * refresh the pad state here, at most once a millisecond. */
@@ -79,21 +99,15 @@ static SDL_Gamepad *sdl_pad(DWORD port)
         g_sdl_pads[port] = NULL;
         memset(&g_sdl_rumble[port], 0, sizeof g_sdl_rumble[port]);
     }
-    if (SDL_GetTicks() < next_scan[port])
+    if (SDL_GetTicks() < next_scan)
         return NULL;
-    next_scan[port] = SDL_GetTicks() + 1000; /* hot-plug check, not every poll */
+    next_scan = SDL_GetTicks() + 1000; /* hot-plug check, not every poll */
     /* Direct-to-game startup may not have visited a launcher or InputInit. */
     if (!SDL_WasInit(SDL_INIT_GAMEPAD) && !SDL_InitSubSystem(SDL_INIT_GAMEPAD)) {
         fprintf(stderr, "[INPUT] SDL gamepad init failed: %s\n", SDL_GetError());
         return NULL;
     }
-    {
-        int count = 0;
-        SDL_JoystickID *ids = SDL_GetGamepads(&count);
-        if (ids && (int)port < count)
-            g_sdl_pads[port] = SDL_OpenGamepad(ids[port]);
-        SDL_free(ids);
-    }
+    seat_pads();
     return g_sdl_pads[port];
 }
 

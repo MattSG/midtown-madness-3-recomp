@@ -259,6 +259,9 @@ Rml::Vector<Option> g_options = {
      "MM3_OVERLAY_PAD", "60", "", {{"0", "Unbound"}, {"60", "Back + left stick"}, {"C0", "Both sticks"}, {"300", "LB + RB"}}, 1},
     {"", "Show / hide mouse", "Optional mouse button toggle.",
      "MM3_OVERLAY_MOUSE", "0", "", {{"0", "Unbound"}, {"4", "Middle"}, {"5", "Side 1"}, {"6", "Side 2"}}, 1},
+    {"Controllers", "Controllers in use", "Automatic adds each controller you connect, up to four, also while playing. "
+     "Split screen needs two.", "RECOMP_USB_PADS", "", "",
+     {{"", "Automatic"}, {"1", "1"}, {"2", "2"}, {"3", "3"}, {"4", "4"}}, 1},
     {"Keyboard and mouse", "Use keyboard and mouse", "Plays as controller 1, alongside any pad.",
      "RECOMP_KEYBOARD", "", "", {{"", "Off"}, {"1", "On"}}, 1},
     {"", "Menu keys and mouse", "In menus: arrows, WASD or your left-stick keys move, pointing at an item "
