@@ -563,6 +563,7 @@ static void rec_data(SDL_GPUCopyPass *cp);
 static void rec_pass(void);
 static void rec_copy(SDL_GPUTexture *dst, uint32_t dst_level, SDL_GPUTexture *src,
                      uint32_t src_level, uint32_t w, uint32_t h);
+static void rec_mip_blit(const SDL_GPUBlitInfo *blit);
 static void rec_mips(SDL_GPUTexture *tex);
 static void rec_invalidate(void);
 static uint8_t *rec_reserve_vertices(uint32_t bytes, uint32_t *offset);
@@ -1518,12 +1519,12 @@ typedef struct {
     uint32_t mip_gen;
     SDL_GPUTexture *chain;
     int chain_levels;
-    uint32_t chain_gen[16];
+    uint32_t chain_gen[16], chain_alloc[16];
     uint8_t *shadow;
     int gpu_dirty;
     int cpu_present_pending;
     uint32_t synced_frame, used_frame;
-    uint32_t seq;
+    uint32_t seq, allocation;
 } Surface;
 
 typedef struct {
@@ -1841,7 +1842,7 @@ static Surface *surface_get(uint32_t va, uint32_t pitch, uint32_t fmt,
     if (!s->tex) { memset(s, 0, sizeof *s); return NULL; }
     s->clear = 1;                   /* cleared to zero by its first pass */
     s->used_frame = s_frame;
-    s->seq = ++s_surf_seq;
+    s->seq = s->allocation = ++s_surf_seq;
     s->gen++;
     surface_sync(s, 1);
     if (s->clear) {                 /* nothing drawn: still clear it now */
@@ -2240,19 +2241,36 @@ static SDL_GPUTexture *surface_chain(Surface *rt, const NvD3DTexture *t, int *le
     if (!rt->chain || rt->chain_levels != (int)n) {
         release_texture(&rt->chain);
         rt->chain = make_texture(rt->iw, rt->ih, n, 0, SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM,
-                                 SDL_GPU_TEXTUREUSAGE_SAMPLER);
+                                 USAGE_TARGET);
         if (!rt->chain) return NULL;
         rt->chain_levels = (int)n;
-        for (k = 0; k < n; k++) rt->chain_gen[k] = lv[k]->gen - 1;
+        memset(rt->chain_alloc, 0, sizeof rt->chain_alloc);
     }
     for (k = 0; k < n; k++) {
         uint32_t dw = rt->iw >> k, dh = rt->ih >> k;
         if (!dw) dw = 1;
         if (!dh) dh = 1;
         surface_sync(lv[k], 0);
-        if (rt->chain_gen[k] == lv[k]->gen) continue;
-        copy_texture(rt->chain, k, lv[k]->tex, 0, lv[k]->iw < dw ? lv[k]->iw : dw,
-                     lv[k]->ih < dh ? lv[k]->ih : dh);
+        if (rt->chain_alloc[k] == lv[k]->allocation && rt->chain_gen[k] == lv[k]->gen)
+            continue;
+        if (lv[k]->iw == dw && lv[k]->ih == dh) {
+            copy_texture(rt->chain, k, lv[k]->tex, 0, dw, dh);
+        } else {
+            /* Each guest surface is rounded at its own scale, while host
+             * mip extents are truncated from the base. Resample the whole
+             * source rather than clipping its last row or column. */
+            SDL_GPUBlitInfo blit = {0};
+            copy_end();
+            flush_batch();
+            if (!cmd()) return NULL;
+            blit.source = (SDL_GPUBlitRegion){lv[k]->tex, 0, 0, 0, 0, lv[k]->iw, lv[k]->ih};
+            blit.destination = (SDL_GPUBlitRegion){rt->chain, k, 0, 0, 0, dw, dh};
+            blit.load_op = SDL_GPU_LOADOP_DONT_CARE;
+            blit.filter = SDL_GPU_FILTER_LINEAR;
+            SDL_BlitGPUTexture(s_cmd, &blit);
+            if (rec_on()) rec_mip_blit(&blit);
+        }
+        rt->chain_alloc[k] = lv[k]->allocation;
         rt->chain_gen[k] = lv[k]->gen;
     }
     *levels = (int)n;
@@ -3990,13 +4008,14 @@ static Surface *scan_surface(uint32_t va, uint32_t pitch)
  * game cannot tell. Passes that nothing moving feeds are not drawn again; the
  * title's own result is used for them. */
 
-enum { R_PASS, R_COPY, R_MIPS, R_HOST };
+enum { R_PASS, R_COPY, R_MIPS, R_HOST, R_MIP_BLIT };
 typedef struct {
     uint8_t kind, color_clear, depth_clear;
     SDL_GPUTexture *color, *depth;      /* COPY: destination, source. MIPS: color */
     SDL_FColor clear_color;
     size_t op0, nops;
-    uint32_t a, b, w, h;                /* COPY: destination level, source level, size */
+    uint32_t a, b, w, h;                /* COPY or MIP_BLIT: destination level, source level, destination size */
+    uint32_t source_w, source_h;         /* MIP_BLIT source size */
     int (*draw)(const NvHostTarget *, void *);
     size_t user;                        /* HOST: its argument, in the arena */
     NvHostTarget ht;
@@ -4189,6 +4208,20 @@ static void rec_copy(SDL_GPUTexture *dst, uint32_t dst_level, SDL_GPUTexture *sr
     if (!it) return;
     it->color = dst; it->depth = src;
     it->a = dst_level; it->b = src_level; it->w = w; it->h = h;
+}
+
+static void rec_mip_blit(const SDL_GPUBlitInfo *blit)
+{
+    RecItem *it = rec_item(&s_rec[s_rec_w], R_MIP_BLIT);
+    if (!it) return;
+    it->color = blit->destination.texture;
+    it->depth = blit->source.texture;
+    it->a = blit->destination.mip_level;
+    it->b = blit->source.mip_level;
+    it->w = blit->destination.w;
+    it->h = blit->destination.h;
+    it->source_w = blit->source.w;
+    it->source_h = blit->source.h;
 }
 
 static void rec_mips(SDL_GPUTexture *tex)
@@ -5249,7 +5282,7 @@ static void rec_snapshot(Rec *r, int slot)
     for (n = 0; n < r->nitems && ok; n++) {
         const RecItem *it = &r->items[n];
         ok &= snap_one(cp, it->kind == R_HOST ? (SDL_GPUTexture *)it->ht.colour : it->color, slot);
-        if (it->kind == R_COPY) ok &= snap_one(cp, it->depth, slot);
+        if (it->kind == R_COPY || it->kind == R_MIP_BLIT) ok &= snap_one(cp, it->depth, slot);
         if (it->kind != R_PASS) continue;
         for (i = 0; i < it->nops && ok; i++) {
             const Op *o = &r->ops[it->op0 + i];
@@ -5294,6 +5327,17 @@ static int rec_replay(Rec *r, float t)
             cp = SDL_BeginGPUCopyPass(c);
             SDL_CopyGPUTextureToTexture(cp, &a, &b, it->w, it->h, 1, false);
             SDL_EndGPUCopyPass(cp);
+        } else if (it->kind == R_MIP_BLIT) {
+            Scratch *d = scratch_get(it->color);
+            SDL_GPUBlitInfo blit = {0};
+            if (!d) { REPLAY_FAIL("mip-blit-dst"); return 0; }
+            if (d->written != s_replay) { scratch_seed(c, d); d->written = s_replay; }
+            blit.source = (SDL_GPUBlitRegion){scratch_view(it->depth), it->b, 0, 0, 0,
+                                              it->source_w, it->source_h};
+            blit.destination = (SDL_GPUBlitRegion){d->tex, it->a, 0, 0, 0, it->w, it->h};
+            blit.load_op = SDL_GPU_LOADOP_DONT_CARE;
+            blit.filter = SDL_GPU_FILTER_LINEAR;
+            SDL_BlitGPUTexture(c, &blit);
         } else if (it->kind == R_MIPS) {
             Scratch *m = scratch_get(it->color);
             if (m && m->written == s_replay) SDL_GenerateMipmapsForGPUTexture(c, m->tex);

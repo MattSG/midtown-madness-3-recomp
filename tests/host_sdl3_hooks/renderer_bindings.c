@@ -309,6 +309,34 @@ static void test_ps_bindings(void)
     puts("PASS: textured draws bind the texture, sampler and dummy slots exactly across clear, Y16, blit and composite, and after sampler table churn");
 }
 
+static void test_surface_chain(void)
+{
+    const uint32_t source[] = {0xFF000000, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF};
+    uint32_t pixel = 0;
+    int levels = 1;
+    NvD3DTexture t = {0};
+    SDL_GPUTexture *chain, *readback;
+    Surface *base, *tail;
+    t.addr = 0x20000;
+    t.width = t.height = t.levels = 2;
+    s_scale = 1.5f;
+    base = surface_get(t.addr, 8, 8, 2, 2, 1);
+    tail = surface_get(t.addr + 16, 4, 8, 1, 1, 1);
+    CHECK(base && tail && base->bpp == 4 && tail->bpp == 4);
+    CHECK(base->iw == 3 && tail->iw == 2);
+    CHECK(upload_texture(tail->tex, 0, 0, 2, 2, source, sizeof source));
+    chain = surface_chain(base, &t, &levels);
+    CHECK(chain && levels == 2);
+    readback = make_texture(1, 1, 1, 0, SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM,
+                            SDL_GPU_TEXTUREUSAGE_SAMPLER);
+    CHECK(readback);
+    copy_texture(readback, 0, chain, 1, 1, 1);
+    gpu_download(readback, 1, 1, &pixel);
+    CHECK((pixel >> 24) == 255 && (pixel & 255) >= 190 && (pixel & 255) <= 192);
+    release_texture(&readback);
+    puts("PASS: fractional-scale surface mips use the full source footprint");
+}
+
 static void test_ps_reset(void)
 {
     NvD3DState st = draw_state();
@@ -499,6 +527,7 @@ int main(int argc, char **argv)
     else if (!strcmp(argv[1], "host_draw")) test_host_draw();
     else if (!strcmp(argv[1], "failures")) test_failures();
     else if (!strcmp(argv[1], "ps_bindings")) test_ps_bindings();
+    else if (!strcmp(argv[1], "surface_chain")) test_surface_chain();
     else if (!strcmp(argv[1], "ps_reset")) test_ps_reset();
     else if (!strcmp(argv[1], "overlay_upload")) test_overlay_upload();
     else if (!strcmp(argv[1], "resize")) test_resize();
