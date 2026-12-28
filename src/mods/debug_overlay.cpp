@@ -268,7 +268,7 @@ int event(const SDL_Event *e)
     bool mouse_toggle = toggle_mouse && button == toggle_mouse;
     if (key_toggle || mouse_toggle) visible.exchange(!visible);
     bool wanted = false;
-    if (backend_ready) {
+    if (backend_ready && visible) {     /* closed, no frame would take them out of the queue */
         ImGui_ImplSDL3_ProcessEvent(e);
         ImGuiIO &io = ImGui::GetIO();
         wanted = (key && io.WantCaptureKeyboard) || (mouse && io.WantCaptureMouse);
@@ -310,6 +310,7 @@ void render(void *h, void *device, void *context, void *target)
     bool focused = window_focused(h);
     bool down = debug_enabled && focused && toggle_pad && (pad_buttons() & toggle_pad) == toggle_pad;
     pad_edge(focused, down);
+    if (!visible) return;
     backend_new_frame();
     build_frame();
     ImGui::Render();

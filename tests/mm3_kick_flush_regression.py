@@ -52,12 +52,12 @@ static DWORD WINAPI acknowledge(void *unused)
 int main(void)
 {
     const uint32_t positions[][3] = {{0x20000,0x20000,0},{0x60000,0x20000,0},
-                                     {0x90000,0x10000,1},{0x10000,0x90000,1}};
+                                     {0x90000,0x10000,1},{0x10000,0x90000,0},{0x80000,0x84000,1}};
     unsigned i;
     g_xbox_mem_offset = (ptrdiff_t)ram;
     MEM32(0x351F48)=0x2000; MEM32(0x2000+0x17C8)=0x10000;
     MEM32(0x2000+0x17C0)=0x3000;
-    for (i=0; i<4; ++i) {
+    for (i=0; i<5; ++i) {
         HANDLE thread;
         MEM32(0x2000)=positions[i][0]; MEM32(0x3044)=positions[i][1];
         MEM32(0x110410)=0x15; observed=0; g_esp=0x400;
@@ -69,7 +69,7 @@ int main(void)
         assert(g_esp==0x404 && g_eax==0x10000 && g_ecx==0x10015);
     }
     assert(watch_calls==1);
-    puts("PASS: a kick waits for acknowledgement beyond 256 KB of lag or across a wrap, and not before");
+    puts("PASS: a kick waits for acknowledgement beyond 400 KB of lag, over a wrap too, and not before");
     return 0;
 }
 '''

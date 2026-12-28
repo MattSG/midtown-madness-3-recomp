@@ -475,8 +475,8 @@ void sub_00358FAC(void) {}
 /* XDK write-back-cache flush. The runtime owns the fence, the flush bit and the
  * acknowledgement wait (xbox_Nv2aWbcFlushBounded); this title binds the
  * device global at 0x00351F48 and keeps its one-time render-thread sampler watch.
- * The renderer may run up to 256 KB of push buffer behind, so the two threads work at the same time (a frame
- * is about 50 kicks). Without a bound, a frame now and then came out lit as if in a tunnel; with one, none did. */
+ * The renderer may run up to 400 KB of the 512 KB push buffer behind, so the two threads work at the same time (a
+ * frame is about 50 kicks). Without a bound, a frame now and then came out lit as if in a tunnel; with one, none did. */
 void sub_00344AB0(void)
 {
     {   /* D3D's kick runs on the game's render thread: the one spike
@@ -487,7 +487,7 @@ void sub_00344AB0(void)
     }
     {
         uint32_t object, value;
-        xbox_Nv2aWbcFlushBounded(0x00351F48u, 256u * 1024u, &object, &value);
+        xbox_Nv2aWbcFlushBounded(0x00351F48u, 400u * 1024u, &object, &value);
         g_eax = object;
         g_ecx = value;
     }
