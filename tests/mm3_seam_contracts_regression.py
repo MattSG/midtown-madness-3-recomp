@@ -21,6 +21,7 @@ CONTRACTS = {
     "mm3_collision_contract.c": [],
     "mm3_custom_car_names_contract.c": [KERNEL / "guest_strings.c"],
     "mm3_dev_tools_contract.c": [],
+    "mm3_stop_finish_contract.c": [],
     "mm3_teleport_contract.c": [PLATFORM / "line_server.c"],
     "mm3_video_capture_contract.c": [],
     "mm3_timing_hold_contract.c": [ROOT / "src/mm3_tick_clock.c"],
