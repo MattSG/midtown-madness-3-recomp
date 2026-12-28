@@ -507,7 +507,7 @@ static Op *op_add(OpKind kind)
  * again. */
 #define UNI_SLOTS 4
 static uint8_t *s_last_uni[2][UNI_SLOTS];
-static uint32_t s_last_uni_len[2][UNI_SLOTS];
+static uint32_t s_last_uni_len[2][UNI_SLOTS], s_last_uni_cap[2][UNI_SLOTS];
 static uint32_t s_last_uni_cmd;
 static int s_vsh_cache_reference;
 
@@ -528,10 +528,13 @@ static int rec_uniform(int fragment, uint32_t slot, const void *data, uint32_t b
     o->a = off;
     o->b = bytes;
     {
-        uint8_t *keep = (uint8_t *)realloc(s_last_uni[fragment][slot], bytes);
+        uint8_t *keep = s_last_uni[fragment][slot];
+        if (s_last_uni_cap[fragment][slot] < bytes && (keep = (uint8_t *)realloc(keep, bytes)) != NULL) {
+            s_last_uni[fragment][slot] = keep;
+            s_last_uni_cap[fragment][slot] = bytes;
+        }
         if (keep) {
             memcpy(keep, data, bytes);
-            s_last_uni[fragment][slot] = keep;
             s_last_uni_len[fragment][slot] = bytes;
         } else {
             s_last_uni_len[fragment][slot] = 0;
@@ -4624,11 +4627,51 @@ static void rec_begin(void)
     if (!r->vbuf || !r->ibuf) { fail("interpolation buffers"); s_rec_live = 0; }
 }
 
-static uint64_t fnv(uint64_t h, const void *data, size_t bytes)
+/* Mixes data (whole 32-bit words) into a key: only ever compared with others of the same run. */
+static uint64_t key_mix(uint64_t h, const void *data, size_t bytes)
 {
     const uint8_t *p = (const uint8_t *)data;
-    while (bytes--) h = (h ^ *p++) * 0x100000001B3ull;
+    for (; bytes >= 4; bytes -= 4, p += 4) {
+        uint32_t w;
+        memcpy(&w, p, 4);
+        h = (h ^ w) * 0x9E3779B97F4A7C15ull;
+        h ^= h >> 32;
+    }
     return h;
+}
+
+/* Sorts idx[0..n) by the 64-bit key at key0 + index * stride, then by the index; 0 without memory. */
+static int sort_by_key(uint32_t *idx, size_t n, const void *key0, size_t stride)
+{
+    typedef struct { uint64_t key; uint32_t i; } Keyed;
+    static Keyed *buf;
+    static size_t cap;
+    Keyed *a, *b;
+    size_t i, j, w;
+    void *g = rec_grow(buf, &cap, 2 * n + 2, sizeof *buf);
+    if (!g) return 0;
+    buf = a = (Keyed *)g;
+    b = a + n;
+#define BEFORE(x, y) ((x).key < (y).key || ((x).key == (y).key && (x).i < (y).i))
+    for (i = 0; i < n; i++) {       /* runs of 8 by insertion, then merged */
+        Keyed k;
+        memcpy(&k.key, (const uint8_t *)key0 + idx[i] * stride, 8);
+        k.i = idx[i];
+        for (j = i; j & 7 && BEFORE(k, a[j - 1]); j--) a[j] = a[j - 1];
+        a[j] = k;
+    }
+    for (w = 8; w < n; w *= 2) {
+        Keyed *t = a;
+        for (i = 0; i < n; i += 2 * w) {
+            size_t l = i, m = i + w < n ? i + w : n, r = m, e = i + 2 * w < n ? i + 2 * w : n;
+            for (j = i; j < e; j++) b[j] = l < m && (r == e || BEFORE(a[l], a[r])) ? a[l++] : a[r++];
+        }
+        a = b;
+        b = t;
+    }
+#undef BEFORE
+    for (i = 0; i < n; i++) idx[i] = a[i].i;
+    return 1;
 }
 
 /* Of four floats by their bits, eight bytes at a time. */
@@ -4648,6 +4691,7 @@ static int program_a0(const uint32_t (*prog)[4], uint32_t start, uint32_t slot, 
 {
     const uint32_t *ins = prog[slot];
     uint32_t reg = ins[2] >> 28, comp = (ins[1] >> 6) & 3, in, swz_v, swz_c, k, at;
+    uint8_t held[256] = { 0 };          /* the byte's values among the vertices */
     float scale;
     if (((ins[2] >> 26) & 3) != 1 || (ins[1] >> 8 & 1) || !verts) return 0;
     for (;;) {                                                  /* what last wrote its operand */
@@ -4671,8 +4715,11 @@ static int program_a0(const uint32_t (*prog)[4], uint32_t start, uint32_t slot, 
     if (!u->at[in][1] || (u->at[in][2] != 0 && u->at[in][2] != 4)) return 0;    /* a colour or bytes */
     if (u->at[in][2] == 0 && k < 3) k = 2 - k;                                  /* a colour is stored b, g, r, a */
     memset(at0, 0, CSET_FLOATS / 4);
-    for (at = u->at[in][0] - o->vstart + k; at < o->vlen; at += u->at[in][1]) {
-        float a = floorf((float)verts[at] * scale + 0.001f);
+    for (at = u->at[in][0] - o->vstart + k; at < o->vlen; at += u->at[in][1]) held[verts[at]] = 1;
+    for (k = 0; k < 256; k++) {
+        float a;
+        if (!held[k]) continue;
+        a = floorf((float)k * scale + 0.001f);
         if (a >= 0 && a < CSET_FLOATS / 4) at0[(int)a] = 1;
     }
     return 1;
@@ -4752,21 +4799,21 @@ static void rec_sets(Rec *r)
             }
             if (o->kind == OP_DRAWI && ub && open != (size_t)-1) {
                 uint64_t h = 0xCBF29CE484222325ull, layout = h;
-                h = fnv(h, &it->color, sizeof it->color);
-                if (pipe) h = fnv(h, &pipe->pipe, sizeof pipe->pipe);
+                h = key_mix(h, &it->color, sizeof it->color);
+                if (pipe) h = key_mix(h, &pipe->pipe, sizeof pipe->pipe);
                 if (samp) {
                     const SDL_GPUTextureSamplerBinding *b = (const SDL_GPUTextureSamplerBinding *)(r->arena + samp->a);
                     uint32_t k;
-                    for (k = 0; k < samp->b && k < 4; k++) h = fnv(h, &b[k].texture, sizeof b[k].texture);
+                    for (k = 0; k < samp->b && k < 4; k++) h = key_mix(h, &b[k].texture, sizeof b[k].texture);
                 }
                 if (ubc) {
                     const UbConsts *u = (const UbConsts *)(r->arena + ubc->a);
                     uint32_t k;
-                    for (k = 0; k < 16; k++) { h = fnv(h, &u->at[k][1], 12); layout = fnv(layout, &u->at[k][1], 12); }
+                    for (k = 0; k < 16; k++) { h = key_mix(h, &u->at[k][1], 12); layout = key_mix(layout, &u->at[k][1], 12); }
                 }
-                r->sets[open].key[0] = fnv(h, &o->a, sizeof o->a);
+                r->sets[open].key[0] = key_mix(h, &o->a, sizeof o->a);
                 r->sets[open].key[1] = h;               /* without the count: geometry culled differently */
-                r->sets[open].key[2] = fnv(layout, &o->a, sizeof o->a);     /* drawn with other textures: a car's all change at once */
+                r->sets[open].key[2] = key_mix(layout, &o->a, sizeof o->a);     /* drawn with other textures: a car's all change at once */
                 r->sets[open].keyed = 1;
                 open = (size_t)-1;
             }
@@ -4778,18 +4825,18 @@ static void rec_sets(Rec *r)
                 uint32_t k;
                 if (!g) { r->bad = 1; return; }
                 r->vd = (VDraw *)g;
-                h = fnv(h, &o->a, sizeof o->a);
-                h = fnv(h, &o->vlen, sizeof o->vlen);
-                h = fnv(h, &it->color, sizeof it->color);
-                if (pipe) h = fnv(h, &pipe->pipe, sizeof pipe->pipe);
+                h = key_mix(h, &o->a, sizeof o->a);
+                h = key_mix(h, &o->vlen, sizeof o->vlen);
+                h = key_mix(h, &it->color, sizeof it->color);
+                if (pipe) h = key_mix(h, &pipe->pipe, sizeof pipe->pipe);
                 if (samp) {
                     const SDL_GPUTextureSamplerBinding *b = (const SDL_GPUTextureSamplerBinding *)(r->arena + samp->a);
-                    for (k = 0; k < samp->b && k < 4; k++) h = fnv(h, &b[k].texture, sizeof b[k].texture);
+                    for (k = 0; k < samp->b && k < 4; k++) h = key_mix(h, &b[k].texture, sizeof b[k].texture);
                 }
                 for (k = 0; k < 16; k++) {
                     uint32_t rel = u->at[k][0] - o->vstart;
-                    h = fnv(h, &u->at[k][1], 12);
-                    if (u->at[k][3] && u->at[k][2] != 0xFF) h = fnv(h, &rel, 4);
+                    h = key_mix(h, &u->at[k][1], 12);
+                    if (u->at[k][3] && u->at[k][2] != 0xFF) h = key_mix(h, &rel, 4);
                 }
                 v = &r->vd[r->nvd++];
                 memset(v, 0, sizeof *v);
@@ -4806,16 +4853,8 @@ static void rec_sets(Rec *r)
     }
 }
 
-static const Rec *s_sort_rec;
-static int s_sort_pass;     /* by which of their keys */
-static int set_cmp(const void *a, const void *b)
-{
-    uint32_t x = *(const uint32_t *)a, y = *(const uint32_t *)b;
-    uint64_t kx = s_sort_rec->sets[x].key[s_sort_pass], ky = s_sort_rec->sets[y].key[s_sort_pass];
-    return kx < ky ? -1 : kx > ky ? 1 : x < y ? -1 : x > y;
-}
-
-static uint32_t *set_order(const Rec *r, uint32_t **keep, size_t *cap, size_t *count)
+/* A frame's keyed sets, in order of their key `pass`. */
+static uint32_t *set_order(const Rec *r, int pass, uint32_t **keep, size_t *cap, size_t *count)
 {
     size_t i, n = 0;
     void *g = rec_grow(*keep, cap, r->nsets + 1, sizeof **keep);
@@ -4823,8 +4862,7 @@ static uint32_t *set_order(const Rec *r, uint32_t **keep, size_t *cap, size_t *c
     *keep = (uint32_t *)g;
     for (i = 0; i < r->nsets; i++)
         if (r->sets[i].keyed) (*keep)[n++] = (uint32_t)i;
-    s_sort_rec = r;
-    qsort(*keep, n, sizeof **keep, set_cmp);
+    if (n && !sort_by_key(*keep, n, &r->sets[0].key[pass], sizeof *r->sets)) return NULL;
     *count = n;
     return *keep;
 }
@@ -4924,9 +4962,12 @@ static void other_place(const float *cur, const float *was, const float *before,
     memset(other, 0, CSET_FLOATS / 4);
     for (k = 0; k < CSET_FLOATS / 4; k++) {
         const float *a = cur + 4 * k, *b = was + 4 * k;
-        int kind = row_place(a);
+        int kind;
         float d = 0, l = 0;
-        if (!reads[k] || !kind || row_place(b) != kind) continue;
+        /* where it was, both steps: no move to judge */
+        if (!reads[k] || (!memcmp(a, b, 16) && (!before || !memcmp(b, before + 4 * k, 16)) && a[3] - a[3] == 0.0f)) continue;
+        kind = row_place(a);
+        if (!kind || row_place(b) != kind) continue;
         for (c = kind == 1 ? 3 : 0; c < (kind == 1 ? 4 : 3); c++) {
             float v = before ? b[c] - before[4 * k + c] : 0.0f, off = a[c] - b[c] - v;
             d += off * off;
@@ -5120,13 +5161,18 @@ static const float *nearest_set(const Rec *r, const Rec *p, size_t ci, const uin
  * street of fronts); left as the new frame has it, they all stood a step ahead of the road. */
 typedef struct { float cur[4], prev[2][4]; int32_t lead[2]; } RowWas;     /* [1]: by sets not blended themselves */
 #define ROWS 16384
+static uint32_t s_rows_used[ROWS], s_rows_n;    /* the entries taken: clearing the whole table took a megabyte a frame */
 static RowWas *row_find(RowWas *rows, const float *cur, int add)
 {
     uint32_t h = (uint32_t)(fnv32x4(cur) >> 48) & (ROWS - 1), n;
     for (n = 0; n < 32; n++, h = (h + 1) & (ROWS - 1)) {
         int used = rows[h].lead[0] || rows[h].lead[1];
         if (!used && !add) return NULL;
-        if (!used) { memcpy(rows[h].cur, cur, 16); return &rows[h]; }
+        if (!used) {
+            memcpy(rows[h].cur, cur, 16);
+            if (s_rows_n < ROWS) s_rows_used[s_rows_n++] = h;
+            return &rows[h];
+        }
         if (!memcmp(rows[h].cur, cur, 16)) return &rows[h];
     }
     return NULL;
@@ -5206,8 +5252,8 @@ static void rows_agree(Rec *r, const Rec *p)
     RowWas *near_[CSET_FLOATS / 4] = { 0 };
     size_t n;
     int e, pass;
-    if (!rows && !(rows = (RowWas *)malloc(ROWS * sizeof *rows))) return;
-    memset(rows, 0, ROWS * sizeof *rows);
+    if (!rows && !(rows = (RowWas *)calloc(ROWS, sizeof *rows))) return;
+    while (s_rows_n) memset(&rows[s_rows_used[--s_rows_n]], 0, sizeof *rows);
     for (n = 0; n < r->nsets; n++) {
         const CSet *c = &r->sets[n];
         const float *cur = (const float *)(r->arena + c->cur);
@@ -5299,9 +5345,8 @@ static void rec_pair(Rec *r, const Rec *p)
     if (!(g = rec_grow(r->adj, &r->adj_cap, r->nsets * CSET_FLOATS, sizeof *r->adj))) return;
     r->adj = (float *)g;
     for (pass = 0; pass < 3; pass++) {
-        s_sort_pass = 0;
-        if (!set_order(r, &co, &co_cap, &cn) || !set_order(p, &po, &po_cap, &pn)) return;
-        if (pass) {                 /* order both by the loose key; the frame before's partners are taken */
+        if (!set_order(r, pass, &co, &co_cap, &cn) || !set_order(p, pass, &po, &po_cap, &pn)) { s_taken = NULL; return; }
+        if (pass) {                 /* by the loose key; the frame before's partners are taken */
             if (!(g = rec_grow(taken, &taken_cap, p->nsets, 1))) return;
             s_taken = taken = (uint8_t *)g;
             memset(s_taken, 0, p->nsets);
@@ -5322,9 +5367,6 @@ static void rec_pair(Rec *r, const Rec *p)
                 }
                 for (e = 0; e < CSET_FLOATS / 4; e++) camera[e] = cnt[e] * 2 > paired;
             }
-            s_sort_pass = pass;
-            s_sort_rec = r; qsort(co, cn, sizeof *co, set_cmp);
-            s_sort_rec = p; qsort(po, pn, sizeof *po, set_cmp);
         }
         ci = pi = 0;
         while (ci < cn && pi < pn) {
@@ -5560,14 +5602,6 @@ static int float_jumps(float a, float b)
     return !(fabsf(b - a) <= (fabsf(b) <= 2.0f ? 0.7f : fabsf(b)));
 }
 
-static const Rec *s_vsort_rec;
-static int vd_cmp(const void *a, const void *b)
-{
-    uint32_t x = *(const uint32_t *)a, y = *(const uint32_t *)b;
-    uint64_t kx = s_vsort_rec->vd[x].key, ky = s_vsort_rec->vd[y].key;
-    return kx < ky ? -1 : kx > ky ? 1 : x < y ? -1 : x > y;
-}
-
 static uint32_t *vd_order(const Rec *r, uint32_t **keep, size_t *cap)
 {
     size_t i;
@@ -5575,9 +5609,7 @@ static uint32_t *vd_order(const Rec *r, uint32_t **keep, size_t *cap)
     if (!g) return NULL;
     *keep = (uint32_t *)g;
     for (i = 0; i < r->nvd; i++) (*keep)[i] = (uint32_t)i;
-    s_vsort_rec = r;
-    qsort(*keep, r->nvd, sizeof **keep, vd_cmp);
-    return *keep;
+    return !r->nvd || sort_by_key(*keep, r->nvd, &r->vd[0].key, sizeof *r->vd) ? *keep : NULL;
 }
 
 /* Draws whose vertex bytes change between frames (geometry the title rebuilds each step, such as building
@@ -6861,8 +6893,9 @@ static int64_t interp_beat(int64_t real)
 {
     static int refresh;
     static int64_t beat, last;
-    int limit = recomp_frame_limit_from_env();
+    static int limit = -2;
     int64_t step, off, n;
+    if (limit == -2) limit = recomp_frame_limit_from_env();
     if (!refresh) {
         const char *e = getenv("RECOMP_INTERP_REFRESH");
         if (!e || (refresh = atoi(e)) <= 0) refresh = recomp_display_refresh();

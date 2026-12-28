@@ -9,6 +9,20 @@
  */
 #include "recomp_types.h"
 
+#if defined(_M_X64) || defined(__x86_64__)
+#include <emmintrin.h>
+#define VISIBILITY_SSE 1
+
+/* Every element zero or between 2^-40 and 2^40: then no product or sum of the test leaves a float's normal
+ * range, and with the x87 at 24 bits (the title's setting) each of its operations is one float operation. */
+static int plain_floats(__m128 v)
+{
+    __m128 a = _mm_andnot_ps(_mm_set1_ps(-0.0f), v);
+    __m128 in = _mm_and_ps(_mm_cmpge_ps(a, _mm_set1_ps(9.094947e-13f)), _mm_cmple_ps(a, _mm_set1_ps(1.0995116e12f)));
+    return _mm_movemask_ps(_mm_or_ps(in, _mm_cmpeq_ps(a, _mm_setzero_ps()))) == 15;
+}
+#endif
+
 void sub_001C793A(void)
 {
     const unsigned top = (unsigned)g_fp_top;
@@ -52,6 +66,51 @@ void sub_001C793A(void)
     f7 = RECOMP_FP_PC(f7 * MEMF(g_ecx + 0x20));
     MEMF(frame - 20) = (float)f7;
     if (!count) goto accepted;
+
+#ifdef VISIBILITY_SSE
+    /* The centre's distance and the three axes' projections side by side, the terms added in the retail
+     * Z, Y, X order. The first plane out of range continues in the scalar loop below. */
+    if (!(g_fp_control_word & 0x300u)) {
+        const __m128 vx = _mm_setr_ps(MEMF(g_ecx + 0x24), MEMF(frame - 28), MEMF(frame - 40), MEMF(frame - 52));
+        const __m128 vy = _mm_setr_ps(MEMF(g_ecx + 0x28), MEMF(frame - 24), MEMF(frame - 36), MEMF(frame - 48));
+        const __m128 vz = _mm_setr_ps(MEMF(g_ecx + 0x2C), MEMF(frame - 20), MEMF(frame - 32), MEMF(frame - 44));
+        int ok = plain_floats(vx) && plain_floats(vy) && plain_floats(vz);
+        while (ok) {
+            const __m128 plane = _mm_loadu_ps((const float *)XBOX_PTR(g_edx));
+            float s[4], x[4], n[4], centre, reach;
+            int out;
+            __m128 px;
+            if (!plain_floats(plane)) break;
+            px = _mm_mul_ps(_mm_shuffle_ps(plane, plane, 0x00), vx);
+            _mm_storeu_ps(s, _mm_add_ps(_mm_add_ps(_mm_mul_ps(_mm_shuffle_ps(plane, plane, 0xAA), vz),
+                                                   _mm_mul_ps(_mm_shuffle_ps(plane, plane, 0x55), vy)), px));
+            _mm_storeu_ps(n, plane);
+            centre = s[0] + n[3];
+            reach = (fabsf(s[1]) + fabsf(s[2])) + fabsf(s[3]);
+            out = -reach <= centre;
+            if (!out) {
+                ++g_esi;
+                g_edx += 0x10;
+                if (g_esi < MEM32(frame + 8)) continue;
+            }
+            /* What the last plane tested leaves behind. */
+            _mm_storeu_ps(x, px);
+            MEMF(frame - 16) = n[0];
+            MEMF(frame - 12) = n[1];
+            MEMF(frame - 8) = n[2];
+            MEMF(frame - 4) = fabsf(s[3]);
+            f1 = x[3]; f2 = fabsf(s[3]); f3 = -reach; f4 = centre;
+            f5 = n[2]; f6 = n[1]; f7 = fabsf(s[1]);
+            g_fp_cmp = RECOMP_FCMP(f3, f4);
+            g_fp_cc = RECOMP_FCMP_CC(g_fp_cmp);
+            g_eax = (g_eax & 0xFFFF0000u) |
+                (uint16_t)((((top + 6) & 7u) << 11) | g_fp_cc);
+            if (!out) goto accepted;
+            SET_LO8(g_eax, 0);
+            goto finished;
+        }
+    }
+#endif
 
     do {
         f7 = MEMF(g_edx);
