@@ -367,6 +367,19 @@ static void test_aa_extent(void)
         SDL_Rect r = scissor_rect(&st, gw, gh);
         CHECK(r.x == 0 && r.y == 0 && (uint32_t)r.w == s->iw && (uint32_t)r.h == s->ih);
     }
+    /* MM3's stencil shadow volumes: 320x240 pixels of 2x2 samples over the 640x480 scene's depth buffer. In
+     * widescreen both must keep the one widened buffer, or the volumes mark a stencil nobody reads. */
+    {
+        float aspect = s_aspect;
+        Depth *scene;
+        s_aspect = 16.0f / 9.0f;
+        st.surface_format = 0x28; st.color_addr = 0x100000; st.zeta_addr = 0x280000;
+        st.color_pitch = st.zeta_pitch = 640 * 4; st.clip_w = 640; st.clip_h = 480;
+        CHECK(bind_targets(&st, 1, &s, &scene, &gw, &gh) && scene && gw == 640);
+        st.surface_format = 0x2128; st.color_addr = st.zeta_addr;
+        CHECK(bind_targets(&st, 1, &s, &d, &gw, &gh) && d == scene && gw == 320 && gh == 240);
+        s_aspect = aspect;
+    }
     puts("PASS: an anti-aliased target has the size the title gave it");
 }
 
@@ -624,6 +637,7 @@ static void test_host_draw(void)
 
 int main(int argc, char **argv)
 {
+    setvbuf(stdout, NULL, _IONBF, 0);   /* a device still up at exit can take the buffer with it */
     CHECK(argc == 2);
     test_setenv("RECOMP_RENDER_SCALE", "1");
     test_setenv("RECOMP_ANISO", "16");

@@ -1886,7 +1886,7 @@ static Surface *surface_get(uint32_t va, uint32_t pitch, uint32_t fmt,
     s->phys = p; s->va = va; s->pitch = pitch; s->bpp = bpp;
     s->w = w; s->h = h; s->color_fmt = fmt; s->swizzled = swizzled;
     s->sy = s_scale;
-    s->sx = (!swizzled && s_aa_x == 1 && w == GUEST_W && h == GUEST_H) ? s_scale * widen() : s_scale;
+    s->sx = (!swizzled && w == GUEST_W && h == GUEST_H) ? s_scale * widen() : s_scale;
     s->iw = (uint32_t)(w * s->sx + 0.5f);
     s->ih = (uint32_t)(h * s->sy + 0.5f);
     s->tex = make_texture(s->iw, s->ih, 1, 0, SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM, USAGE_TARGET);
@@ -1998,7 +1998,7 @@ static int bind_targets(const NvD3DState *st, int want_depth, Surface **out,
         if (s) surface_sync(s, 0);
     }
     if (want_depth && st->zeta_addr && ((fmt >> 4) & 0xF)) {
-        float wx = (s_aa_x == 1 && w == GUEST_W && h == GUEST_H) ? s_scale * widen() : s_scale;
+        float wx = (w == GUEST_W && h == GUEST_H) ? s_scale * widen() : s_scale;
         uint32_t iw = s ? s->iw : (uint32_t)(w * wx + 0.5f);
         uint32_t ih = s ? s->ih : (uint32_t)(h * s_scale + 0.5f);
         d = depth_get(st->zeta_addr, iw, ih);
