@@ -170,7 +170,7 @@ float4 shafts_ps(V i) : SV_Target {
     float2 off = (uv - disc.xy) * size.xy * size.w;
     sum += c * c * smoothstep(.6, .95, luma(c)) * exp(-dot(off, off) * 12);
   }
-  return float4(sum / N * .35, 1);
+  return float4(sum / N * .2, 1);
 }
 
 /* ---- bloom ---- */
@@ -178,7 +178,7 @@ float3 bright(float2 uv) {
   float3 c = Scene.SampleLevel(SceneS, uv, 0).rgb;
   if (source.z <= 0) return c;
   c *= c;                                                    /* roughly linear light from here on */
-  float l = luma(c), knee = saturate((l - .42) / .4);
+  float l = luma(c), knee = saturate((l - .6) / .35);   /* light, not sunlit stone */
   return c * knee * knee;
 }
 float4 down_ps(V i) : SV_Target {
@@ -198,7 +198,7 @@ float4 up_ps(V i) : SV_Target {
   for (int y = -1; y <= 1; ++y)
     for (int x = -1; x <= 1; ++x)
       c += Scene.SampleLevel(SceneS, i.uv + t * float2(x,y), 0).rgb * (2 - abs(x)) * (2 - abs(y)) / 16;
-  return float4(c, 1);
+  return float4(c * .65, 1);   /* wider rings weigh less: a glow, not a veil */
 }
 
 /* ---- everything onto the scene ---- */
