@@ -5937,7 +5937,9 @@ void nv2a_d3d_tick(void)
         rec_outside_begin();
         /* A frame made while the title was busy may have just gone out: keep to the frame rate. */
         int too_soon = interp && s_rec_act >= 0 && qpc() - s_last_present_qpc < interp_interval() * 3 / 4;
-        if (!too_soon && !(interp && interp_present(&pacing)) && !present_kept_image(&pacing))
+        /* s_shown only while no frame has been kept: it may be half drawn by now. A window that takes no image
+         * (hidden, minimised) is not a reason to replace the kept one with it. */
+        if (!too_soon && !(interp && interp_present(&pacing)) && !present_kept_image(&pacing) && !s_kept)
             present_surface(s_shown, &pacing);
         pace_flip(&pacing);
         frame_csv(pacing.ticks);
