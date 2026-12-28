@@ -755,7 +755,7 @@ void add_mod_options()
                      MM3_MOD_FULL_DETAIL_CARS, -1}},
         {"Frame rate", {MM3_MOD_FRAMERATE, MM3_MOD_INTERP, MM3_MOD_TICK60, -1}},
         {"Controls", {MM3_MOD_MENU_MOUSE, MM3_MOD_KEYBOARD_DRIVING, -1}},
-        {"Gameplay", {MM3_MOD_SKIP_INTRO, MM3_MOD_TIME_LIMITS, MM3_MOD_AI_DIFFICULTY, MM3_MOD_DAMAGE,
+        {"Gameplay", {MM3_MOD_SKIP_INTRO, MM3_MOD_TIME_LIMITS, MM3_MOD_AI_DIFFICULTY, MM3_MOD_STOP_FINISH, MM3_MOD_DAMAGE,
                       MM3_MOD_PAUSE_HOLD, -1}},
         {"Unlocks and Easter eggs", {MM3_MOD_UNLOCK_ALL, MM3_MOD_UNLOCK_CARS, MM3_MOD_UNLOCK_PAINTS,
                                      MM3_MOD_UNLOCK_RACES, MM3_MOD_AUTO_EASTER_EGG, -1}},
