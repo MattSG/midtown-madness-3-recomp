@@ -100,6 +100,7 @@ static void result_state(void){
  for(unsigned i=0;i<8;i++)g_fp_stack[i]=i*1.25-3.0;
 }
 void sub_001C7B15_original(void){g_eax=scenario==0 || MEM32(g_esp)==0x16886A;g_esp+=8;}
+int mm3_occluder_test(void){return 0;}
 void sub_001A67BA_original(void){g_eax=scenario==1 || MEM32(g_esp)==0x168889;g_esp+=8;}
 void sub_00166E01_original(void){
  MEMF(g_esi)=22500.0f;MEM8(g_ebx)=0;
