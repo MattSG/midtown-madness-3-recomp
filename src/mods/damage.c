@@ -50,9 +50,10 @@ static int guest_object(uint32_t address)
 
 static int own_car(uint32_t car)
 {
-    uint32_t manager = MEM32(0x003C5CDCu), slot, i;
+    uint32_t manager = MEM32(0x003C5CDCu), slot, i, count;
     if (!guest_object(manager)) return 0;
-    for (i = 0; i < (MEM32(0x00407C20u) == 1u ? 2u : 1u); ++i) {
+    count = MEM32(manager + 0x50u);
+    for (i = 0; i < count && i < 4; ++i) {
         uint32_t player, vehicle;
         if (!guest_object(slot = MEM32(manager + 0x54u + i * 4u)) ||
             !guest_object(player = MEM32(slot + 0xD8u)) ||

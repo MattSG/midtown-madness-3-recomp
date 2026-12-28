@@ -1,5 +1,6 @@
 #include "mods.h"
 #include "feature_switch.h"
+#include <stdlib.h>
 
 const Mm3Mod mm3_mods[MM3_MOD_COUNT] = {
     [MM3_MOD_AUTO_EASTER_EGG] = {"auto_easter_egg", "MM3_MOD_AUTO_EASTER_EGG", "Auto-activate Easter egg",
@@ -60,6 +61,13 @@ const Mm3Mod mm3_mods[MM3_MOD_COUNT] = {
     [MM3_MOD_PAUSE_HOLD] = {"pause_hold", "MM3_MOD_PAUSE_HOLD", "Hold the race (F2)",
         "F2 holds the whole race still without the pause menu (cars, traffic, police, race clock) and F2 again lets it run; the picture keeps drawing. Another key: MM3_PAUSE_KEY (Win32 virtual key). Not with System Link.", 0},
 };
+
+uint32_t mm3_split_players(void)
+{
+    const char *value = getenv("MM3_SPLIT_PLAYERS");
+    long players = value ? strtol(value, NULL, 10) : 2;
+    return players < 2 ? 2u : players > 4 ? 4u : (uint32_t)players;
+}
 
 int mm3_mod_on(int mod)
 {

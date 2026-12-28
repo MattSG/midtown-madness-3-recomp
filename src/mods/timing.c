@@ -5,6 +5,7 @@
 #include "recomp_types.h"
 #include "nv2a_d3d11.h"
 #include "mods.h"
+#include "split_screen.h"
 #include "easter_eggs.h"
 #include "mm3_tick_clock.h"
 
@@ -78,9 +79,11 @@ static void begin_tick(uint32_t game, uint32_t current_state)
     double now = seconds();
     uint32_t current_scene = MEM32(game + 0x88);
     unsigned char current_pause = MEM8(0x429DB2u);
+    /* Four views take longer to make than a 60th of a second. */
+    int current_hz = mm3_mod_on(MM3_MOD_TICK60) && mm3_split_cameras() < 4 ? 60 : 30;
     if (!initialized) {
         const char *path = getenv("MM3_TIMING_CSV");
-        hz = mm3_mod_on(MM3_MOD_TICK60) ? 60 : 30;
+        hz = current_hz;
         fps = recomp_frame_limit_from_env();
         if (path && *path) {
             trace = fopen(path, "w");
@@ -89,9 +92,10 @@ static void begin_tick(uint32_t game, uint32_t current_state)
         }
         fprintf(stderr, "[TIMING] replacement: complete native ticks at %d Hz, presentation %d FPS\n", hz, fps);
     }
-    if (!initialized || owner != game || state != current_state ||
+    if (!initialized || hz != current_hz || owner != game || state != current_state ||
         scene != current_scene || paused != current_pause) {
         /* Discard catch-up and presentation history at lifecycle boundaries. */
+        hz = current_hz;
         mm3_tick_clock_reset(&clock_state, now, hz, fps);
         was_held = 0; hold_start = held_total = 0;   /* ticks restart at 0: stale totals underflow */
         time_origin = MEMD(game + 0x38);

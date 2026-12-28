@@ -768,6 +768,16 @@ void add_mod_options()
         for (int k = 0; g.mods[k] >= 0; k++) {
             const int i = g.mods[k];
             add_mod_option(k ? "" : g.header, i);
+            if (i == MM3_MOD_SKIP_INTRO) {
+                Option o;
+                o.label = "Split screen players";
+                o.hint = "Players in split-screen Cruise and Checkpoint races; extra players use the next connected controllers.";
+                o.env = "MM3_SPLIT_PLAYERS";
+                o.def = "2";
+                o.choices = {{"2", "2"}, {"3", "3"}, {"4", "4"}};
+                o.page = 2;
+                g_options.push_back(o);
+            }
             if (i == MM3_MOD_TIME_LIMITS)
                 add_mod_setting(i, "Time limit", "Scales the time you start with and each bonus in Blitz and timed jobs.",
                     "MM3_TIME_PERCENT", "100",

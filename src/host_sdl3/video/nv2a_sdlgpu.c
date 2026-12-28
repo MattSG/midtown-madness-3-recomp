@@ -5956,6 +5956,34 @@ static uint32_t shown_len(const UbConsts *u, const VDraw *v, const uint8_t *b)
     return n * st;
 }
 
+/* A flat quad whose picture moved by half its own size or more shows another one: a speed's digit, read half way
+ * between two of them in the font's sheet, was the end of the one and the start of the other. A map scrolls by less.
+ * Such a quad's place blends, and its picture (in `was`, the frame before's bytes) is this frame's. */
+static void other_pictures(const UbConsts *u, const VDraw *v, uint8_t *was, const uint8_t *now, uint32_t shown)
+{
+    uint32_t k, n, i, c, st = u->at[0][1];
+    if (u->at[0][0] != v->gpu || (u->at[0][2] != 1u && u->at[0][2] != 5u) || u->at[0][3] != 2u || !st) return;
+    for (k = 1; k < 16; k++) {
+        uint32_t rel = u->at[k][0] - v->gpu;
+        if ((u->at[k][2] != 1u && u->at[k][2] != 5u) || u->at[k][3] < 2 || u->at[k][1] != st || rel + 4 > st) continue;
+        for (n = 0; (n + 4) * st <= shown; n += 4) {
+            int other = 0;
+            for (c = 0; c < 2; c++) {
+                float lo = 3e38f, hi = -3e38f, move = 0;
+                for (i = 0; i < 4; i++) {
+                    uint32_t at = ((n + i) * st + rel + 2 * c) | ELEM_S16;
+                    float x = elem_get(now, at), d = fabsf(x - elem_get(was, at));
+                    if (x < lo) lo = x;
+                    if (x > hi) hi = x;
+                    if (d > move) move = d;
+                }
+                other |= move > 0.5f * (hi - lo);
+            }
+            for (i = 0; i < 4 && other; i++) memcpy(was + (n + i) * st + rel, now + (n + i) * st + rel, 4);
+        }
+    }
+}
+
 static void rec_vpair(Rec *r, const Rec *p)
 {
     static uint32_t *co, *po;
@@ -6091,6 +6119,7 @@ static void rec_vpair(Rec *r, const Rec *p)
                 v = &r->vd[co[j]];
                 memcpy(r->vmem + at2, p->vmem + best->cur, v->len);
                 r->vmem_len = at2 + v->len;
+                other_pictures((const UbConsts *)(r->arena + v->ubc), v, r->vmem + at2, r->vmem + v->cur, shown);
                 v->prev = (uint32_t)at2;
                 v->blend = 1;
                 v->solid = (uint8_t)solid;

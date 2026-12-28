@@ -6,6 +6,7 @@
 #include <string.h>
 #include "nv2a_d3d11.h"
 #include "mods.h"
+#include "split_screen.h"
 #include "piece_cluster.h"
 
 extern int mm3_map_texture_role(uint32_t address);
@@ -144,6 +145,15 @@ static int hud_route_skip(const void *route, uint32_t vertex)
     return map_route_vertex((const NvD3DAttrib *)route, vertex);
 }
 
+/* Which way a piece from x0 to x1 moves: to its own edge of the screen, or not at all, by the middle. With
+ * three or four players those by the middle belong to a quarter of the screen that ends there. */
+static int hud_side(float x0, float x1, float gw)
+{
+    float half = gw * 0.5f;
+    if (mm3_split_cameras() > 2 && fabsf(x0 + x1 - gw) < half) return 0;
+    return x1 <= half ? -1 : x0 >= half ? 1 : 0;
+}
+
 /* The HUD's pieces and clusters come from the fork's grouping; this title
  * places each cluster by its own half of the 4:3 layout. */
 static int hud_split(const float (*pos)[4], uint32_t nv, const uint32_t *idx, uint32_t sub,
@@ -181,8 +191,10 @@ static int hud_split(const float (*pos)[4], uint32_t nv, const uint32_t *idx, ui
              * undo the 4:3 squeeze so it still covers the whole width */
             dx[i] = (pos[i][0] - half) * (1.0f / narrow - 1.0f);
             moved = 1;
-        } else if (box[c][1] <= half) { dx[i] = -delta; moved = 1; }
-        else if (box[c][0] >= half) { dx[i] = delta; moved = 1; }
+        } else {
+            int side = hud_side(box[c][0], box[c][1], gw);
+            if (side) { dx[i] = side * delta; moved = 1; }
+        }
     }
     return moved;
 }
@@ -302,7 +314,7 @@ static int place(const NvOverlayDraw *d, float *dx, float *squeeze, float *shift
         } else if (!centered) {
             if (map_part) {
                 if (map_part == 1) {
-                    s_frame_map_anchor = xhi <= gw * 0.5f ? -1 : xlo >= gw * 0.5f ? 1 : 0;
+                    s_frame_map_anchor = hud_side(xlo, xhi, gw);
                     InterlockedExchange(&s_frame_map_valid, 1);
                     s_hud_seen = 1;
                 }
@@ -319,8 +331,8 @@ static int place(const NvOverlayDraw *d, float *dx, float *squeeze, float *shift
                 use_dx = dx && hud_split(d->pos, d->count, d->idx, d->lo, d->ni,
                     d->per, gw, narrow, 1, dx, route_uv);
             } else {
-                if (xhi <= gw * 0.5f) *shift = narrow - 1.0f;
-                else if (xlo >= gw * 0.5f) *shift = 1.0f - narrow;
+                if (xhi <= gw * 0.5f || xlo >= gw * 0.5f)
+                    *shift = hud_side(xlo, xhi, gw) * (1.0f - narrow);
                 else use_dx = dx && hud_split(d->pos, d->count, d->idx, d->lo, d->ni,
                     d->per, gw, narrow, 0, dx, route_uv);
             }
