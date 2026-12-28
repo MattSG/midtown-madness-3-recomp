@@ -570,5 +570,9 @@ int main(void)
     xbox_kernel_shutdown();
     xbox_MemoryLayoutShutdown();
     free(xbe_data);
+#ifndef _WIN32
+    /* Returning runs exit(), which unloads the graphics driver under the renderer's own threads. */
+    ExitProcess(0);
+#endif
     return 0;
 }

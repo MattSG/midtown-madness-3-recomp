@@ -4,6 +4,8 @@
  */
 #include <SDL3/SDL.h>
 #include "../input/keyboard.h"
+#include "platform/recomp_exit_hook.h"
+#include "platform/xbox_winnt.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -89,7 +91,8 @@ void xbox_PumpEvents(void)
     while (SDL_PollEvent(&e)) {
         if (e.type == SDL_EVENT_QUIT || e.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED) {
             SDL_UnlockMutex(g_mutex);
-            exit(0);
+            recomp_exit_hook_run("window");
+            ExitProcess(0);   /* not exit(): the renderer's threads are inside the graphics driver */
         }
         if ((e.type == SDL_EVENT_KEY_DOWN || e.type == SDL_EVENT_KEY_UP) &&
             true) {
