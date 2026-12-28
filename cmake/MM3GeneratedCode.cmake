@@ -71,6 +71,12 @@ function(mm3_prepare_generated_sources out RECOMP_GEN_DIR)
         sub_0016FC89 sub_001EA16C   # hold the race: engine timer counter, race camera matrix
         sub_000CF2DA                # car lamps: one lamp node of a car
         sub_00019ED1)               # full-detail cars: the string insert that adds "_lod1"
+    # Playing sounds (src/mm3_sound_list.c): destructor, removal through the handle, the frame's walk.
+    list(APPEND MM3_DEFINITION_ONLY_FUNCTIONS sub_000CC242 sub_000CE547 sub_000CE60F)
+    # Street props (src/mm3_prop_budget.c): model queue allocator, the city renderer's draw.
+    list(APPEND MM3_DEFINITION_ONLY_FUNCTIONS sub_00168BDD sub_0016A476)
+    # Opponents never finish: race start, the script run that checkpoint reports end in.
+    list(APPEND MM3_DEFINITION_ONLY_FUNCTIONS sub_001F937C sub_00214F74)
     # The first XAPI worker's entry: main.c wraps it to register the main worker thread.
     list(APPEND MM3_DEFINITION_ONLY_FUNCTIONS sub_00083A6C)
     # Factory profiles bind the real constructed controller and leave retail cars

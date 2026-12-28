@@ -9,6 +9,7 @@
 
 #include "recomp_types.h"
 #include "guest_state.h"
+#include "mm3_sound_list.h"
 #include "mods/mods.h"
 #include "nv2a_wbc_flush.h"
 #include "icall_diagnostics.h"
@@ -253,11 +254,16 @@ void sub_000858F3(void)
 {
     call_alternate_seh_preserving(sub_000858F3_gen);
 }
+/* RtlFreeHeap(heap, flags, block) */
 #ifdef MM3_HEAP_WATCH_WRAPPER
-void sub_000860AA_original(void) { call_alternate_seh_preserving(sub_000860AA_gen); }
+void sub_000860AA_original(void)
 #else
-void sub_000860AA(void) { call_alternate_seh_preserving(sub_000860AA_gen); }
+void sub_000860AA(void)
 #endif
+{
+    mm3_sound_list_freed(MEM32(g_esp + 12u));
+    call_alternate_seh_preserving(sub_000860AA_gen);
+}
 void sub_0008629E(void) { call_alternate_seh_preserving(sub_0008629E_gen); }
 void sub_00096738(void) { sub_00096738_gen(); }
 /* The generated alternate-SEH overlay already owns both frame transitions.

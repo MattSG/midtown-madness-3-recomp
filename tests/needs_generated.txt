@@ -16,6 +16,7 @@ mm3_map_zoom_regression.py
 mm3_particle_budget_regression.py
 mm3_pause_ui_regression.py
 mm3_race_guidance_regression.py
+mm3_sound_list_regression.py
 mm3_speedometer_regression.py
 mm3_tree_contact_regression.py
 mm3_tree_fall_regression.py

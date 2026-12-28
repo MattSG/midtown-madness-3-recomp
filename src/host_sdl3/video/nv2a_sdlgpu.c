@@ -1402,7 +1402,8 @@ static int spec_compile(Spec *s)
     size_t cap = sizeof s_combiner_hlsl + 4096, n;
     int i, j;
     if (!(src = (char *)malloc(cap))) return 0;
-    n = (size_t)snprintf(src, cap, "#define SDLGPU 1\n#define STAGE_PS 1\n#define SPEC 1\n%s#define SPEC_DECL ",
+    n = (size_t)snprintf(src, cap, "#define SDLGPU 1\n#define STAGE_PS 1\n#define SPEC 1\n"
+                         "#define NV2A_PAST_FAR 0.99998\n%s#define SPEC_DECL ",   /* as shaders/combiner.hlsl */
                          k->variant & 1 ? "#define FLATQ nointerpolation\n" : "");
 #define PUT(...) (n += (size_t)snprintf(src + n, cap - n, __VA_ARGS__))
     for (i = 0; i < 4; i++) {

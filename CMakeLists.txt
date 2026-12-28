@@ -163,6 +163,8 @@ add_executable(${PROJECT_NAME}
     src/derived_cache.c
     src/fixed_step.c
     src/mm3_tick_clock.c
+    src/mm3_sound_list.c
+    src/mm3_prop_budget.c
     src/feature_switch.c
     src/env_range.c
     src/string_ci.c
@@ -186,6 +188,7 @@ add_executable(${PROJECT_NAME}
     src/mods/unlocks.c
     src/mods/easter_eggs.c
     src/mods/ai_difficulty.c
+    src/mods/stop_finish.c
     src/mods/damage.c
     src/mods/pause_hold.c
     src/mods/car_lights.c
