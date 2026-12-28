@@ -118,7 +118,7 @@ void sub_001E44B6(void)
  * screens again, each answering to their own controller, and their choices wait here. */
 #define PROFILE 0x003C5CB4u
 static struct { uint32_t set, car, colour, gearbox, menu[5]; } s_choice[4];
-static uint32_t s_chooser, s_list;      /* the player choosing, counted from 0, if past two; the step from the list of cars */
+static uint32_t s_chooser, s_list, s_menu;  /* the player choosing, counted from 0, if past two; the step from the list of cars; the menu */
 
 /* Player two's place in the profile and, if given, in the menu: the car's number in the list, its name and
  * colours, and what the title last saw of the first two. */
@@ -179,6 +179,7 @@ void sub_00120855(void)
     }
     swap_choice(next, menu);
     s_chooser = next;
+    s_menu = menu;
     lock = MEM32(menu + 0x1Cu);                 /* the menu listens to the second player only */
     MEM8(lock + 0x10u) = 1;
     MEM32(lock + 0x14u) = 2;
@@ -204,9 +205,11 @@ void sub_00102106(void)
     sub_00102106_original();
 }
 
-/* A controller that is not player one's speaks for player two (ecx the controller). */
+/* A controller that is not player one's speaks for player two (ecx the controller). Stepping back from the list
+ * of cars leads to player one's, and nobody has a controller until they press a button there. */
 void sub_001F34F7(void)
 {
+    if (s_chooser && MEM32(INPUT + 0x10u) == 0xFFu) end_choosing(s_menu);
     if (s_chooser && connected(s_pad[s_chooser]) && MEM32(g_ecx + 0x8BCu) != s_pad[s_chooser]) {
         SET_LO8(g_eax, 0);
         g_esp += 8u;
