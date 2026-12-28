@@ -25,6 +25,7 @@ int recomp_frame_limit_from_env(void) { return 144; }
 void nv2a_d3d_manual_present(int on) { manual = on; }
 int mm3_pause_frozen(void) { return hold_active; }
 int mm3_old_film_active(void) { return MEM32(0x4314C8) == 6; }
+uint32_t mm3_split_cameras(void) { return 0; }
 void nv2a_d3d_repeat_frame(void) { host_time += 1.0 / 144; }
 int xbox_GuestMapped(uint32_t va, uint32_t bytes) { (void)va; (void)bytes; return 0; }
 void sub_00025422_original(void) { g_esp += 8; }

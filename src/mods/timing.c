@@ -79,8 +79,8 @@ static void begin_tick(uint32_t game, uint32_t current_state)
     double now = seconds();
     uint32_t current_scene = MEM32(game + 0x88);
     unsigned char current_pause = MEM8(0x429DB2u);
-    /* Four views take longer to make than a 60th of a second. */
-    int current_hz = mm3_mod_on(MM3_MOD_TICK60) && mm3_split_cameras() < 4 ? 60 : 30;
+    /* Three or four views take longer to make than a 60th of a second. */
+    int current_hz = mm3_mod_on(MM3_MOD_TICK60) && mm3_split_cameras() < 3 ? 60 : 30;
     if (!initialized) {
         const char *path = getenv("MM3_TIMING_CSV");
         hz = current_hz;

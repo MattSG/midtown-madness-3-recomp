@@ -12,6 +12,7 @@ static int paused, widescreen = 1;
 static const uint32_t map_base = 0x823E3000u, map_marker = 0x8246A000u;
 int mm3_mod_on(int mod) { return mod != MM3_MOD_WIDESCREEN || widescreen; }
 int mm3_pause_ui_active(void) { return paused; }
+uint32_t mm3_split_cameras(void) { return 0; }
 int mm3_map_texture_role(uint32_t address) {
     return address == map_base ? 1 : address == map_marker ? 2 : 0;
 }

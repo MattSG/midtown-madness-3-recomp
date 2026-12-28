@@ -27,6 +27,7 @@ def main():
             "#define MEMF(a) (*(float*)(memory+(a)))\n"
             "#define MEMD(a) (*(double*)(memory+(a)))\n")
         (folder / "mods.h").write_text("enum {MM3_MOD_FRAMERATE, MM3_MOD_INTERP, MM3_MOD_TICK60, MM3_MOD_EASTER_EGG_FIX, MM3_MOD_AUTO_EASTER_EGG}; int mm3_mod_on(int);\n")
+        (folder / "split_screen.h").write_text("uint32_t mm3_split_cameras(void);\n")
         (folder / "easter_eggs.h").write_text("int mm3_old_film_active(void);\n")
         (folder / "nv2a_d3d11.h").write_text(
             "void nv2a_d3d_manual_present(int); void nv2a_d3d_repeat_frame(void);\n"

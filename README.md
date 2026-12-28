@@ -78,6 +78,7 @@ F11 or Alt+Enter toggles fullscreen.
   its player if another is unplugged. **Controllers in use** fixes the number.
 - **Split screen players** selects 2, 3 or 4 players for Cruise and Checkpoint
   races. Additional players use the next connected controllers.
+  With 3 or 4 the game steps at 30 a second, as on Xbox, whatever the 60 Hz mod says.
 - **Use keyboard and mouse** to drive without a controller (arrows, R/F gears,
   Space handbrake, C camera).
 - **Menu keys and mouse** to click through game menus.
