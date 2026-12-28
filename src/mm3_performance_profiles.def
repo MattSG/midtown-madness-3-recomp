@@ -1,3 +1,3 @@
-MM3_PROFILE("Balanced", "2.0", "4", "2", "2", "16", "60")
-MM3_PROFILE("Quality", "3.0", "8", "3", "3", "16", "60")
+MM3_PROFILE("Balanced", "2.0", "4", "4", "2", "16", "auto")
+MM3_PROFILE("Quality", "3.0", "8", "4", "3", "16", "auto")
 MM3_PROFILE("LowPower", "1.5", "1", "1", "2", "16", "30")

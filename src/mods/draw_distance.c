@@ -100,6 +100,51 @@ void sub_000FE71E(void)
     sub_000FE71E_original();
 }
 
+/* Blocks of the city (400 m) loaded and drawn each way from a camera's own: see
+ * scripts/mm3_city_blocks_seam.cmake. Two hold the whole doubled view distance.
+ * ponytail: split screen keeps the Xbox 3x3, as two 5x5 sets may not fit in guest memory. */
+int mm3_city_reach = 1;
+
+uint32_t mm3_city_blocks(uint32_t cameras)
+{
+    uint32_t side;
+    mm3_city_reach = cameras == 1 && view_scale() > 1.0f ? 2 : 1;
+    side = 2u * (uint32_t)mm3_city_reach + 1u;
+    return cameras * side * side;
+}
+
+/* 128 KB pages for the loaded blocks. The city file counts them for the Xbox 3x3; for more, the
+ * fullest square of blocks says how many. The loader has no answer to running out. */
+uint32_t mm3_city_pages(uint32_t city)
+{
+    int nx = (int)MEM32(city + 0x15010), nz = (int)MEM32(city + 0x15014), side = 2 * mm3_city_reach + 1, x, z, i, j;
+    uint32_t counts = MEM32(city + 0x15104), most = MEM32(city + 0x15064);
+    if (mm3_city_reach == 1) return most;
+    for (z = 0; z < nz; ++z)
+        for (x = 0; x < nx; ++x) {
+            uint32_t sum = 0;
+            for (j = z; j < z + side && j < nz; ++j)
+                for (i = x; i < x + side && i < nx; ++i) sum += MEM32(counts + 4 * (j * nx + i));
+            if (sum > most) most = sum;
+        }
+    return most;
+}
+
+/* The missing block nearest to the camera's block (x, z), as z << 16 | x. The caller knows there is one. */
+uint32_t mm3_city_nearest(uint32_t city, uint32_t x, uint32_t z)
+{
+    int nx = (int)MEM32(city + 0x15010), nz = (int)MEM32(city + 0x15014), best = 0x7FFFFFFF, i, j;
+    uint32_t grid = MEM32(city + 0x15304), found = z << 16 | x;
+    for (j = -mm3_city_reach; j <= mm3_city_reach; ++j)
+        for (i = -mm3_city_reach; i <= mm3_city_reach; ++i) {
+            int bx = (int)x + i, bz = (int)z + j, d = i * i + j * j;
+            if (bx < 0 || bz < 0 || bx >= nx || bz >= nz || d >= best || MEM32(grid + 4 * (bz * nx + bx))) continue;
+            best = d;
+            found = (uint32_t)bz << 16 | (uint32_t)bx;
+        }
+    return found;
+}
+
 /* Facade zones {80,280}: buildings nearer than the first get the full facade
  * path, nearer than the second the textured mid path, the rest the flat far
  * path. Both scale with the view distance, capped at 2: the mid and near

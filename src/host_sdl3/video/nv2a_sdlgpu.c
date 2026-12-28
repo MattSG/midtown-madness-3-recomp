@@ -21,8 +21,7 @@
  * single-sample (SDL cannot sample multisampled textures, which the depth
  * reads need) -- render scale supersampling remains; border addressing is
  * done in the shader (PSB); there are no occlusion queries, so the
- * NV2A's z-pass pixel count is counted by a pass of its own (zpass_*); pixel
- * shaders are not specialised per combiner state.
+ * NV2A's z-pass pixel count is counted by a pass of its own (zpass_*).
  *
  * Everything here runs on the one thread that executes the pushbuffer, which
  * also opens the window and handles its events (fb_window_sdl.c).
@@ -1044,7 +1043,7 @@ typedef struct {
     uint8_t vs, ps, color, depth, prim, blend_enable, write_mask, cull;
     uint8_t front_ccw, zt, zw, zfunc, st, sfunc, rmask, wmask;
     uint8_t sfail, szfail, szpass, pad;
-    uint16_t sf, df, eq, pad2;
+    uint16_t sf, df, eq, spec;      /* spec: 0, or 1 + the combiner setup its pixel shader is made for (s_spec) */
     int32_t bias;
     float slope;
 } PipeKey;
@@ -1135,6 +1134,56 @@ static SDL_GPUTextureFormat color_format(uint8_t f)
 
 static void pipe_list_add(const PipeKey *k);
 
+static SDL_GPUGraphicsPipeline *pipe_build(const PipeKey *k, SDL_GPUShader *ps)
+{
+    SDL_GPUGraphicsPipelineCreateInfo ci;
+    SDL_GPUColorTargetDescription ctd;
+    SDL_GPUStencilOpState so;
+    memset(&ci, 0, sizeof ci);
+    memset(&ctd, 0, sizeof ctd);
+    ci.vertex_shader = s_shader[k->vs];
+    ci.fragment_shader = ps;
+    ci.primitive_type = (SDL_GPUPrimitiveType)k->prim;
+    ci.rasterizer_state.fill_mode = SDL_GPU_FILLMODE_FILL;
+    ci.rasterizer_state.cull_mode = k->cull == 1 ? SDL_GPU_CULLMODE_FRONT :
+                                    k->cull == 2 ? SDL_GPU_CULLMODE_BACK : SDL_GPU_CULLMODE_NONE;
+    ci.rasterizer_state.front_face = k->front_ccw ? SDL_GPU_FRONTFACE_COUNTER_CLOCKWISE
+                                                  : SDL_GPU_FRONTFACE_CLOCKWISE;
+    ci.rasterizer_state.depth_bias_constant_factor = (float)k->bias;
+    ci.rasterizer_state.depth_bias_slope_factor = k->slope;
+    ci.rasterizer_state.enable_depth_bias = k->bias != 0 || k->slope != 0.0f;
+    ci.rasterizer_state.enable_depth_clip = false;
+    ci.multisample_state.sample_count = SDL_GPU_SAMPLECOUNT_1;
+    ci.depth_stencil_state.enable_depth_test = k->zt != 0;
+    ci.depth_stencil_state.enable_depth_write = k->zw != 0;
+    ci.depth_stencil_state.compare_op = cmp(0x200 | k->zfunc);
+    ci.depth_stencil_state.enable_stencil_test = k->st != 0;
+    ci.depth_stencil_state.compare_mask = k->rmask;
+    ci.depth_stencil_state.write_mask = k->wmask;
+    so.fail_op = sop(k->sfail);
+    so.depth_fail_op = sop(k->szfail);
+    so.pass_op = sop(k->szpass);
+    so.compare_op = cmp(0x200 | k->sfunc);
+    ci.depth_stencil_state.front_stencil_state = so;
+    ci.depth_stencil_state.back_stencil_state = so;
+    if (k->color) {
+        ctd.format = color_format(k->color);
+        ctd.blend_state.enable_blend = k->blend_enable != 0;
+        ctd.blend_state.src_color_blendfactor = blend_factor(k->sf, 0);
+        ctd.blend_state.dst_color_blendfactor = blend_factor(k->df, 0);
+        ctd.blend_state.src_alpha_blendfactor = blend_factor(k->sf, 1);
+        ctd.blend_state.dst_alpha_blendfactor = blend_factor(k->df, 1);
+        ctd.blend_state.color_blend_op = ctd.blend_state.alpha_blend_op = blend_op(k->eq);
+        ctd.blend_state.enable_color_write_mask = true;
+        ctd.blend_state.color_write_mask = (SDL_GPUColorComponentFlags)(k->write_mask & 15);
+        ci.target_info.color_target_descriptions = &ctd;
+        ci.target_info.num_color_targets = 1;
+    }
+    ci.target_info.has_depth_stencil_target = k->depth != 0;
+    ci.target_info.depth_stencil_format = k->depth ? s_depth_format : SDL_GPU_TEXTUREFORMAT_INVALID;
+    return SDL_CreateGPUGraphicsPipeline(s_dev, &ci);
+}
+
 static SDL_GPUGraphicsPipeline *pipeline(const PipeKey *k)
 {
     uint64_t h = hash_mem((const uint8_t *)k, sizeof *k);
@@ -1154,60 +1203,13 @@ static SDL_GPUGraphicsPipeline *pipeline(const PipeKey *k)
         SDL_ReleaseGPUGraphicsPipeline(s_dev, s_pipes[i].pipe);
         s_pipes[i].pipe = NULL;
     }
-    {
-        SDL_GPUGraphicsPipelineCreateInfo ci;
-        SDL_GPUColorTargetDescription ctd;
-        SDL_GPUStencilOpState so;
-        memset(&ci, 0, sizeof ci);
-        memset(&ctd, 0, sizeof ctd);
-        ci.vertex_shader = s_shader[k->vs];
-        ci.fragment_shader = s_shader[k->ps];
-        ci.primitive_type = (SDL_GPUPrimitiveType)k->prim;
-        ci.rasterizer_state.fill_mode = SDL_GPU_FILLMODE_FILL;
-        ci.rasterizer_state.cull_mode = k->cull == 1 ? SDL_GPU_CULLMODE_FRONT :
-                                        k->cull == 2 ? SDL_GPU_CULLMODE_BACK : SDL_GPU_CULLMODE_NONE;
-        ci.rasterizer_state.front_face = k->front_ccw ? SDL_GPU_FRONTFACE_COUNTER_CLOCKWISE
-                                                      : SDL_GPU_FRONTFACE_CLOCKWISE;
-        ci.rasterizer_state.depth_bias_constant_factor = (float)k->bias;
-        ci.rasterizer_state.depth_bias_slope_factor = k->slope;
-        ci.rasterizer_state.enable_depth_bias = k->bias != 0 || k->slope != 0.0f;
-        ci.rasterizer_state.enable_depth_clip = false;
-        ci.multisample_state.sample_count = SDL_GPU_SAMPLECOUNT_1;
-        ci.depth_stencil_state.enable_depth_test = k->zt != 0;
-        ci.depth_stencil_state.enable_depth_write = k->zw != 0;
-        ci.depth_stencil_state.compare_op = cmp(0x200 | k->zfunc);
-        ci.depth_stencil_state.enable_stencil_test = k->st != 0;
-        ci.depth_stencil_state.compare_mask = k->rmask;
-        ci.depth_stencil_state.write_mask = k->wmask;
-        so.fail_op = sop(k->sfail);
-        so.depth_fail_op = sop(k->szfail);
-        so.pass_op = sop(k->szpass);
-        so.compare_op = cmp(0x200 | k->sfunc);
-        ci.depth_stencil_state.front_stencil_state = so;
-        ci.depth_stencil_state.back_stencil_state = so;
-        if (k->color) {
-            ctd.format = color_format(k->color);
-            ctd.blend_state.enable_blend = k->blend_enable != 0;
-            ctd.blend_state.src_color_blendfactor = blend_factor(k->sf, 0);
-            ctd.blend_state.dst_color_blendfactor = blend_factor(k->df, 0);
-            ctd.blend_state.src_alpha_blendfactor = blend_factor(k->sf, 1);
-            ctd.blend_state.dst_alpha_blendfactor = blend_factor(k->df, 1);
-            ctd.blend_state.color_blend_op = ctd.blend_state.alpha_blend_op = blend_op(k->eq);
-            ctd.blend_state.enable_color_write_mask = true;
-            ctd.blend_state.color_write_mask = (SDL_GPUColorComponentFlags)(k->write_mask & 15);
-            ci.target_info.color_target_descriptions = &ctd;
-            ci.target_info.num_color_targets = 1;
-        }
-        ci.target_info.has_depth_stencil_target = k->depth != 0;
-        ci.target_info.depth_stencil_format = k->depth ? s_depth_format : SDL_GPU_TEXTUREFORMAT_INVALID;
-        RECOMP_PROFILE_BEGIN("SDL GPU pipeline creation");
-        s_pipes[i].pipe = SDL_CreateGPUGraphicsPipeline(s_dev, &ci);
-        RECOMP_PROFILE_END();
-        if (!s_pipes[i].pipe) { fail("SDL_CreateGPUGraphicsPipeline"); return NULL; }
-        s_pipes[i].key = *k;
-        pipe_list_add(k);
-        return s_pipes[i].pipe;
-    }
+    RECOMP_PROFILE_BEGIN("SDL GPU pipeline creation");
+    s_pipes[i].pipe = pipe_build(k, s_shader[k->ps]);
+    RECOMP_PROFILE_END();
+    if (!s_pipes[i].pipe) { fail("SDL_CreateGPUGraphicsPipeline"); return NULL; }
+    s_pipes[i].key = *k;
+    pipe_list_add(k);
+    return s_pipes[i].pipe;
 }
 
 static void pipe_key_plain(PipeKey *k, uint8_t vs, uint8_t ps, uint8_t color, uint8_t prim)
@@ -1321,6 +1323,257 @@ static void pipe_list_add(const PipeKey *k)
 {
     if (!s_pipe_list || s_pipe_list_loading) return;
     if (fwrite(k, sizeof *k, 1, s_pipe_list) == 1) fflush(s_pipe_list);
+}
+
+/* ------------------------------------------- pixel shaders for one combiner setup */
+
+/* The combiner shader interprets the title's register combiners for every pixel, and took most of the GPU's
+ * time: 4 ms a frame on an RTX 5080 at 1707x960. Its source has a second mode (SPEC in nv2a_combiner.hlsl) where the
+ * control words are constants and the interpreter folds away. Each setup the title draws with is compiled so on
+ * a thread of its own, and so are the pipelines that use it; until one is ready its draws use the general shader.
+ * What was compiled is kept on disk beside the pipeline list and made again in the background at the next start.
+ * RECOMP_PS_SPEC=0 turns this off. */
+#include "nv2a_combiner_text.inc"
+#include <SDL3_shadercross/SDL_shadercross.h>
+
+typedef struct {
+    uint32_t c_icw[8], a_icw[8], c_ocw[8], a_ocw[8];
+    uint32_t fin0, fin1, rc_control, stage_prog, alpha_func, ps_flags, clip_plane, other_input, dot_map;
+    uint32_t variant;                   /* bit 0: flat shading, bit 1: W depth */
+    uint32_t tex_info[4][3];
+} SpecKey;
+typedef struct { SpecKey key; void *code; size_t size; SDL_GPUShader *ps; int failed; } Spec;
+typedef struct { PipeKey key; SDL_GPUGraphicsPipeline *pipe; SDL_AtomicInt state; } SpecPipe;   /* 1 asked for, 2 ready, 3 failed */
+
+/* The drawing thread adds entries and never moves or removes one; the worker takes them in the order added and
+ * fills in the rest. Full tables leave later setups to the general shader. */
+#define SPEC_MAX 2048
+#define SPEC_PIPE_MAX 4096
+static Spec *s_spec;
+static SpecPipe *s_spec_pipe;
+static uint16_t s_spec_at[SPEC_MAX * 2], s_spec_pipe_at[SPEC_PIPE_MAX * 2];     /* hash tables of index + 1 */
+static uint32_t s_spec_n, s_spec_pipe_n;
+static SDL_Semaphore *s_spec_go;
+static FILE *s_spec_file;               /* the worker's, once it runs */
+static int s_spec_on = -1;
+
+typedef struct { char magic[4]; uint32_t bytes; uint64_t check; } SpecRecord;      /* "SPSH": SpecKey, code; "SPPL": PipeKey, SpecKey */
+
+static uint32_t spec_find(const SpecKey *k, int add)
+{
+    uint32_t h = (uint32_t)hash_mem((const uint8_t *)k, sizeof *k), i;
+    for (;; h++) {
+        uint16_t *at = &s_spec_at[h % SDL_arraysize(s_spec_at)];
+        if (*at) { if (!memcmp(&s_spec[*at - 1].key, k, sizeof *k)) return *at; continue; }
+        if (!add || s_spec_n == SPEC_MAX) return 0;
+        i = s_spec_n++;
+        s_spec[i].key = *k;
+        return *at = (uint16_t)(i + 1);
+    }
+}
+
+static SpecPipe *spec_pipe_find(const PipeKey *k)
+{
+    uint32_t h = (uint32_t)hash_mem((const uint8_t *)k, sizeof *k), i;
+    for (;; h++) {
+        uint16_t *at = &s_spec_pipe_at[h % SDL_arraysize(s_spec_pipe_at)];
+        if (*at) { if (!memcmp(&s_spec_pipe[*at - 1].key, k, sizeof *k)) return &s_spec_pipe[*at - 1]; continue; }
+        if (s_spec_pipe_n == SPEC_PIPE_MAX) return NULL;
+        i = s_spec_pipe_n++;
+        s_spec_pipe[i].key = *k;
+        SDL_SetAtomicInt(&s_spec_pipe[i].state, 1);
+        *at = (uint16_t)(i + 1);
+        SDL_SignalSemaphore(s_spec_go);
+        return &s_spec_pipe[i];
+    }
+}
+
+static int spec_dxil(void) { return (SDL_GetGPUShaderFormats(s_dev) & SDL_GPU_SHADERFORMAT_DXIL) != 0; }
+
+static int spec_compile(Spec *s)
+{
+    const SpecKey *k = &s->key;
+    SDL_ShaderCross_HLSL_Info hi;
+    char *src;
+    size_t cap = sizeof s_combiner_hlsl + 4096, n;
+    int i, j;
+    if (!(src = (char *)malloc(cap))) return 0;
+    n = (size_t)snprintf(src, cap, "#define SDLGPU 1\n#define STAGE_PS 1\n#define SPEC 1\n%s#define SPEC_DECL ",
+                         k->variant & 1 ? "#define FLATQ nointerpolation\n" : "");
+#define PUT(...) (n += (size_t)snprintf(src + n, cap - n, __VA_ARGS__))
+    for (i = 0; i < 4; i++) {
+        static const char *const name[4] = { "c_icw", "a_icw", "c_ocw", "a_ocw" };
+        const uint32_t *w = i == 0 ? k->c_icw : i == 1 ? k->a_icw : i == 2 ? k->c_ocw : k->a_ocw;
+        PUT("static const uint4 %s[2] = { uint4(%uu,%uu,%uu,%uu), uint4(%uu,%uu,%uu,%uu) };", name[i],
+            w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7]);
+    }
+    PUT("static const uint fin0 = %uu, fin1 = %uu, rc_control = %uu, stage_prog = %uu, alpha_func = %uu, ps_flags = %uu,"
+        " clip_plane = %uu, other_input = %uu, dot_map = %uu; static const uint4 tex_info[4] = {", k->fin0, k->fin1,
+        k->rc_control, k->stage_prog, k->alpha_func, k->ps_flags, k->clip_plane, k->other_input, k->dot_map);
+    for (j = 0; j < 4; j++) PUT("%suint4(%uu,%uu,%uu,0)", j ? "," : "", k->tex_info[j][0], k->tex_info[j][1], k->tex_info[j][2]);
+    PUT("};\n%s", s_combiner_hlsl);
+#undef PUT
+    SDL_zero(hi);
+    hi.source = src;
+    hi.entrypoint = k->variant & 2 ? "ps_wdepth" : "ps_main";
+    hi.shader_stage = SDL_SHADERCROSS_SHADERSTAGE_FRAGMENT;
+    if (spec_dxil()) {
+        hi.props = SDL_CreateProperties();
+        SDL_SetBooleanProperty(hi.props, SDL_SHADERCROSS_PROP_HLSL_SKIP_SPIRV_ROUNDTRIP_BOOLEAN, true);
+        s->code = SDL_ShaderCross_CompileDXILFromHLSL(&hi, &s->size);
+        SDL_DestroyProperties(hi.props);
+    } else {
+        s->code = SDL_ShaderCross_CompileSPIRVFromHLSL(&hi, &s->size);
+    }
+    free(src);
+    if (!s->code) fprintf(stderr, "[SDLGPU] combiner shader: %s\n", SDL_GetError());
+    return s->code != NULL;
+}
+
+static void spec_save(const char *magic, const void *a, size_t an, const void *b, size_t bn)
+{
+    SpecRecord r;
+    if (!s_spec_file) return;
+    memcpy(r.magic, magic, 4);
+    r.bytes = (uint32_t)(an + bn);
+    r.check = hash_mem((const uint8_t *)a, an) ^ hash_mem((const uint8_t *)b, bn) * 3;
+    if (fwrite(&r, sizeof r, 1, s_spec_file) != 1 || fwrite(a, an, 1, s_spec_file) != 1 ||
+        fwrite(b, bn, 1, s_spec_file) != 1 || fflush(s_spec_file)) { fclose(s_spec_file); s_spec_file = NULL; }
+}
+
+static uint32_t s_spec_saved;           /* pipelines that came from the file */
+
+static int SDLCALL spec_run(void *unused)
+{
+    uint32_t i;
+    (void)unused;
+    SDL_SetCurrentThreadPriority(SDL_THREAD_PRIORITY_LOW);
+    for (i = 0;; i++) {
+        SpecPipe *p;
+        Spec *s;
+        SDL_WaitSemaphore(s_spec_go);
+        p = &s_spec_pipe[i];
+        s = &s_spec[p->key.spec - 1];
+        if (!s->ps && !s->failed) {
+            int fresh = !s->code;
+            if (s->code || spec_compile(s)) {
+                const ShaderSource *of = &s_shader_src[p->key.ps];
+                SDL_GPUShaderCreateInfo ci;
+                memset(&ci, 0, sizeof ci);
+                ci.entrypoint = of->entry;
+                ci.stage = of->stage;
+                ci.num_samplers = of->samplers;
+                ci.num_uniform_buffers = of->uniforms;
+                ci.format = spec_dxil() ? SDL_GPU_SHADERFORMAT_DXIL : SDL_GPU_SHADERFORMAT_SPIRV;
+                ci.code = (const Uint8 *)s->code;
+                ci.code_size = s->size;
+                s->ps = SDL_CreateGPUShader(s_dev, &ci);
+                if (s->ps && fresh) spec_save("SPSH", &s->key, sizeof s->key, s->code, s->size);
+            }
+            s->failed = !s->ps;
+        }
+        if (s->ps) p->pipe = pipe_build(&p->key, s->ps);
+        if (p->pipe && i >= s_spec_saved) spec_save("SPPL", &p->key, sizeof p->key, &s->key, sizeof s->key);
+        SDL_SetAtomicInt(&p->state, p->pipe ? 2 : 3);
+    }
+}
+
+static void spec_load(void)
+{
+    char path[1100], *dot;
+    struct { char magic[4]; uint32_t dxil; uint64_t of; } want, got;
+    SpecRecord r;
+    FILE *f;
+    if (!pipe_list_path(path, sizeof path) || !(dot = strrchr(path, '.'))) return;
+    snprintf(dot, sizeof path - (size_t)(dot - path), ".shaders");
+    memset(&want, 0, sizeof want);
+    memcpy(want.magic, "SPS1", 4);
+    want.dxil = (uint32_t)spec_dxil();
+    want.of = hash_mem((const uint8_t *)s_combiner_hlsl, sizeof s_combiner_hlsl) ^
+              pipe_list_fingerprint() * 3 ^ (uint64_t)s_depth_format << 32 ^ sizeof(SpecKey) << 8 ^ sizeof(PipeKey);
+    if ((f = fopen(path, "rb")) != NULL) {
+        int same = fread(&got, sizeof got, 1, f) == 1 && !memcmp(&got, &want, sizeof want);
+        long good = ftell(f);
+        while (same && fread(&r, sizeof r, 1, f) == 1 && r.bytes >= sizeof(SpecKey) && r.bytes < 1u << 20) {
+            uint8_t *d = (uint8_t *)malloc(r.bytes);
+            size_t an = memcmp(r.magic, "SPSH", 4) ? sizeof(PipeKey) : sizeof(SpecKey);
+            uint32_t s;
+            if (!d || fread(d, r.bytes, 1, f) != 1 || r.bytes <= an ||
+                r.check != (hash_mem(d, an) ^ hash_mem(d + an, r.bytes - an) * 3)) { free(d); break; }
+            if (an == sizeof(SpecKey)) {
+                if ((s = spec_find((const SpecKey *)d, 1)) && !s_spec[s - 1].code) {
+                    s_spec[s - 1].size = r.bytes - an;
+                    if ((s_spec[s - 1].code = SDL_malloc(r.bytes - an)) != NULL) memcpy(s_spec[s - 1].code, d + an, r.bytes - an);
+                }
+            } else if (r.bytes == sizeof(PipeKey) + sizeof(SpecKey)) {
+                PipeKey k;
+                memcpy(&k, d, sizeof k);
+                if (pipe_key_valid(&k) && (k.spec = (uint16_t)spec_find((const SpecKey *)(d + an), 0)) != 0) spec_pipe_find(&k);
+            }
+            free(d);
+            good = ftell(f);
+        }
+        /* Cut short or damaged: begun again, as nothing after the damage would ever be read. */
+        if (same && (fseek(f, 0, SEEK_END) || ftell(f) != good)) same = 0;
+        fclose(f);
+        if (same) s_spec_file = fopen(path, "ab");
+    }
+    s_spec_saved = s_spec_pipe_n;
+    if (!s_spec_file && (s_spec_file = fopen(path, "wb")) != NULL && fwrite(&want, sizeof want, 1, s_spec_file) != 1) {
+        fclose(s_spec_file);
+        s_spec_file = NULL;
+    }
+    fprintf(stderr, "[SDLGPU] %u combiner shaders and %u pipelines from the last run\n", s_spec_n, s_spec_pipe_n);
+}
+
+static void spec_init(void)
+{
+    const char *e = getenv("RECOMP_PS_SPEC");
+    SDL_Thread *th = NULL;
+    s_spec_on = 0;
+    if (e && !strcmp(e, "0")) return;
+    s_spec = (Spec *)calloc(SPEC_MAX, sizeof *s_spec);
+    s_spec_pipe = (SpecPipe *)calloc(SPEC_PIPE_MAX, sizeof *s_spec_pipe);
+    s_spec_go = SDL_CreateSemaphore(0);
+    if (!s_spec || !s_spec_pipe || !s_spec_go || !SDL_ShaderCross_Init()) return;
+    spec_load();
+    if ((th = SDL_CreateThread(spec_run, "shaders", NULL)) != NULL) SDL_DetachThread(th);
+    s_spec_on = th != NULL;
+}
+
+/* The pipeline for this draw with a pixel shader made for its combiner setup; NULL while there is none. */
+static SDL_GPUGraphicsPipeline *spec_pipeline(const PipeKey *general, const PSConsts *pc)
+{
+    SpecKey s;
+    PipeKey k = *general;
+    SpecPipe *p;
+    uint32_t n, stages = pc->rc_control & 0xFF, clip = 0, dots = 0;
+    if (s_spec_on < 0) spec_init();
+    if (!s_spec_on) return NULL;
+    /* Only what the shader reads: words left over from other draws would make the same shader many times. */
+    memset(&s, 0, sizeof s);
+    s.ps_flags = pc->ps_flags;
+    s.stage_prog = pc->stage_prog;
+    if (pc->ps_flags & 1) {
+        for (n = 0; n < 8 && n < stages; n++) {
+            s.c_icw[n] = pc->c_icw[n]; s.a_icw[n] = pc->a_icw[n];
+            s.c_ocw[n] = pc->c_ocw[n]; s.a_ocw[n] = pc->a_ocw[n];
+        }
+        s.fin0 = pc->fin0; s.fin1 = pc->fin1; s.rc_control = pc->rc_control;
+    }
+    if (pc->ps_flags & 2) s.alpha_func = pc->alpha_func;
+    for (n = 0; n < 4; n++) {
+        uint32_t mode = pc->stage_prog >> (n * 5) & 31;
+        if (mode == 5) clip = 1;
+        if (mode > 5) dots = 1;
+        if (mode) memcpy(s.tex_info[n], pc->tex_info[n], sizeof s.tex_info[n]);
+    }
+    if (clip) s.clip_plane = pc->clip_plane;
+    if (dots) { s.other_input = pc->other_input; s.dot_map = pc->dot_map; }
+    s.variant = (k.ps == SH_PS_MAIN_FLAT || k.ps == SH_PS_WDEPTH_FLAT ? 1u : 0u) |
+                (k.ps == SH_PS_WDEPTH || k.ps == SH_PS_WDEPTH_FLAT ? 2u : 0u);
+    if (!(k.spec = (uint16_t)spec_find(&s, 1)) || !(p = spec_pipe_find(&k))) return NULL;
+    return SDL_GetAtomicInt(&p->state) == 2 ? p->pipe : NULL;
 }
 
 /* ---------------------------------------------------------------- samplers */
@@ -2804,7 +3057,7 @@ static int setup_pipeline(const NvD3DState *st, int topology, Surface **out_s,
     } else {
         k.zfunc = 7; k.sfunc = 7;
     }
-    if (!(pipe = pipeline(&k))) return 0;
+    if (!(pipe = spec_pipeline(&k, &pc)) && !(pipe = pipeline(&k))) return 0;
     if ((st->blend_sfactor | st->blend_dfactor) & 0x8000) {
         float c[4];
         unpack4(st->blend_color, c);
@@ -4355,6 +4608,9 @@ static Rec s_rec[REC_N];
 static unsigned s_why[8];
 #define WHY(i) (s_why[i]++)
 static int s_rec_w, s_rec_last = -1, s_rec_act = -1, s_rec_pend = -1;
+static SDL_AtomicInt s_self_paced;      /* frames in between are being shown without being asked for (interp_due) */
+static int s_match = -1;                /* the kept frame being matched with the one before it (match_run) */
+static void match_take(int wait);
 static int64_t s_flip_lat;              /* how long after its step began a frame flips, peak held */
 static int64_t s_late_avg;              /* how long after it was due a step begins, a running average */
 static int64_t s_flip_avg;              /* the same, a running average (interp_budget) */
@@ -4386,6 +4642,8 @@ static void *rec_grow(void *p, size_t *cap, size_t need, size_t elem)
 static void rec_invalidate(void)
 {
     int i;
+    match_take(1);
+    SDL_SetAtomicInt(&s_self_paced, 0);
     for (i = 0; i < REC_N; i++) s_rec[i].valid = 0;
     s_rec[s_rec_w].bad = 1;
     s_rec_last = s_rec_act = s_rec_pend = -1;
@@ -4567,7 +4825,7 @@ static SDL_GPUBuffer *rec_buffer(SDL_GPUBufferUsageFlags usage, uint32_t size)
 static void rec_begin(void)
 {
     Rec *r;
-    for (s_rec_w = 0; s_rec_w == s_rec_act || s_rec_w == s_rec_pend; s_rec_w++) ;
+    for (s_rec_w = 0; s_rec_w == s_rec_act || s_rec_w == s_rec_pend || s_rec_w == s_match; s_rec_w++) ;
     r = &s_rec[s_rec_w];
     r->nitems = r->nops = r->nsets = r->nvd = 0;
     r->vmem_len = 0;
@@ -4577,7 +4835,7 @@ static void rec_begin(void)
     r->vfresh = r->ifresh = 1;
     s_rec_live = SDL_GetAtomicInt(&s_interp_on) != 0;
     if (s_rec_live && s_interp_off_until && qpc() < s_interp_off_until) {   /* paused: frames repeat */
-        if (s_rec_act >= 0) rec_invalidate();
+        if (s_rec_act >= 0 || s_match >= 0) rec_invalidate();
         s_rec_live = 0;
     }
     {   /* Behind (a whole step and more: catching up after a load): the frame is not kept. Nothing is
@@ -4617,7 +4875,7 @@ static void rec_begin(void)
     /* Not keeping this frame: the frames kept before go too. Held while none were kept (a load, catching up),
      * they were replayed later naming textures the title had released by then: a replay stopped half way and
      * the renderer crashed. */
-    if (!s_rec_live && SDL_GetAtomicInt(&s_interp_on) && s_rec_act >= 0) rec_invalidate();
+    if (!s_rec_live && SDL_GetAtomicInt(&s_interp_on) && (s_rec_act >= 0 || s_match >= 0)) rec_invalidate();
     if (!s_rec_live) return;
     s_rec_begun = qpc();
     if (r->vbuf && r->vcap != s_rec_vwant) { SDL_ReleaseGPUBuffer(s_dev, r->vbuf); r->vbuf = NULL; }
@@ -4967,7 +5225,14 @@ static void other_place(const float *cur, const float *was, const float *before,
         /* where it was, both steps: no move to judge */
         if (!reads[k] || (!memcmp(a, b, 16) && (!before || !memcmp(b, before + 4 * k, 16)) && a[3] - a[3] == 0.0f)) continue;
         kind = row_place(a);
-        if (!kind || row_place(b) != kind) continue;
+        if (!kind) continue;
+        if (row_place(b) != kind) {
+            /* A model's matrix where another scale altogether was: the register held a light's colour a step before.
+             * Blended, a new block of ground was drawn ten times its size for an image, over the sky and the road. */
+            float la = a[0] * a[0] + a[1] * a[1] + a[2] * a[2], lb = b[0] * b[0] + b[1] * b[1] + b[2] * b[2];
+            if (kind == 1 && fabsf(a[3] - b[3]) > 10.0f && (la > 4.0f * lb || lb > 4.0f * la)) other[k] = 1;
+            continue;
+        }
         for (c = kind == 1 ? 3 : 0; c < (kind == 1 ? 4 : 3); c++) {
             float v = before ? b[c] - before[4 * k + c] : 0.0f, off = a[c] - b[c] - v;
             d += off * off;
@@ -5509,7 +5774,6 @@ static int64_t s_tick_qpc, s_step_qpc;
 /* The spacing of frames in between, in eighths of what one costs (interp_interval): 12 to 64. */
 static int s_interp_room = 12;
 static SDL_SpinLock s_tick_lock;
-static SDL_AtomicInt s_title_busy;    /* in a step: from its start to its next frame request */
 
 void nv2a_sdlgpu_tick_started(double start, double step)
 {
@@ -5520,7 +5784,6 @@ void nv2a_sdlgpu_tick_started(double start, double step)
     s_step_qpc = sp;
     s_late_avg += ((now - st < sp ? now - st : sp) - s_late_avg) / 8;
     SDL_UnlockSpinlock(&s_tick_lock);
-    SDL_SetAtomicInt(&s_title_busy, 1);
     /* Frames in between take GPU time from the title's own. A step that begins more than a step after it was
      * due is late; the title's clock catches up for at most 133 ms and then drops the time (at 4x scale and
      * MSAA a race made 20-25 steps a second, not 30, and a car took 0.6 s longer to reach 20 m/s). Late for
@@ -5577,8 +5840,8 @@ static void elem_set(uint8_t *b, uint32_t off, float x)
 
 static uint32_t float_offsets(const Rec *r, const VDraw *v, const uint32_t **out)
 {
-    static uint32_t *buf;
-    static size_t cap;
+    static _Thread_local uint32_t *buf;
+    static _Thread_local size_t cap;
     const UbConsts *u = (const UbConsts *)(r->arena + v->ubc);
     uint32_t k, n, c, count = 0;
     for (k = 0; k < 16; k++) {
@@ -6364,12 +6627,82 @@ static void rec_dump(const Rec *r, const Rec *p)
     fclose(f);
 }
 
+/* Matching a kept frame with the one before it took a quarter of the drawing thread's time, so it has its own
+ * thread. That reads both records and writes only the new one's sets, vertex copies and lists. The drawing thread
+ * starts it at a flip, shows only the pair before until it is done, and takes the new pair itself (match_take):
+ * s_rec_act and the rest are never touched here. */
+static struct { Rec *r; const Rec *p; SDL_Semaphore *go, *done; } s_mt;
+
+static void match_frame(Rec *r, const Rec *p)
+{
+    /* RECOMP_INTERP_ONLY=c|v (diagnostic): blend only constants, only vertex bytes, or nothing (n). */
+    static const char *only = (const char *)-1;
+    if (only == (const char *)-1) only = getenv("RECOMP_INTERP_ONLY");
+    rec_sets(r);
+    if (r->bad) return;
+    rec_pair(r, only && (*only == 'v' || *only == 'n') ? NULL : p);
+    rec_vpair(r, only && (*only == 'c' || *only == 'n') ? NULL : p);
+    lights_blend(r, only && *only == 'n' ? NULL : p);
+    placed_was(r, only && *only == 'n' ? NULL : p);
+    shades_was(r, only && *only == 'n' ? NULL : p);
+    if (p && !r->cut && !(only && (*only == 'v' || *only == 'n'))) particles_was(r, p);
+    rec_dump(r, p);
+}
+
+static int SDLCALL match_run(void *unused)
+{
+    (void)unused;
+    SDL_SetCurrentThreadPriority(SDL_THREAD_PRIORITY_HIGH);
+    for (;;) {
+        SDL_WaitSemaphore(s_mt.go);
+        match_frame(s_mt.r, s_mt.p);
+        SDL_SignalSemaphore(s_mt.done);
+    }
+}
+
+static void match_start(Rec *r, const Rec *p)
+{
+    static int threaded = -1;
+    if (threaded < 0) {
+        SDL_Thread *th = NULL;
+        s_mt.go = SDL_CreateSemaphore(0);
+        s_mt.done = SDL_CreateSemaphore(0);
+        if (s_mt.go && s_mt.done && (th = SDL_CreateThread(match_run, "match", NULL)) != NULL) SDL_DetachThread(th);
+        threaded = th != NULL;
+    }
+    s_mt.r = r;
+    s_mt.p = p;
+    s_match = (int)(r - s_rec);
+    if (threaded) { SDL_SignalSemaphore(s_mt.go); return; }
+    match_frame(r, p);
+    if (s_mt.done) SDL_SignalSemaphore(s_mt.done);
+}
+
+/* The matched frame, if it is ready (or once it is): the next pair to show. */
+static void match_take(int wait)
+{
+    int w = s_match;
+    if (w < 0) return;
+    if (s_mt.done) {
+        if (wait) SDL_WaitSemaphore(s_mt.done);
+        else if (!SDL_TryWaitSemaphore(s_mt.done)) return;
+    }
+    s_match = -1;
+    if (s_rec[w].bad) { WHY(6); return; }
+    s_rec[w].valid = 1;
+    s_rec_last = w;
+    if (s_rec_act < 0) s_rec_act = w;
+    else s_rec_pend = w;
+}
+
 /* At a flip: the frame just drawn is complete. */
 static void rec_end(const Surface *final)
 {
     Rec *r = &s_rec[s_rec_w];
-    const Rec *p = s_rec_last >= 0 && s_rec[s_rec_last].valid ? &s_rec[s_rec_last] : NULL;
+    const Rec *p;
     int64_t flip = qpc(), now = flip, freq = qpf(), tick, step;
+    match_take(1);
+    p = s_rec_last >= 0 && s_rec[s_rec_last].valid ? &s_rec[s_rec_last] : NULL;
     SDL_LockSpinlock(&s_tick_lock);
     tick = s_tick_qpc;
     step = s_step_qpc;
@@ -6390,7 +6723,6 @@ static void rec_end(const Surface *final)
     copy_end();
     flush_batch();
     s_rec_live = 0;
-    if (!r->bad) rec_sets(r);
     if (r->bad || !final || !final->tex) { WHY(r->bad ? 6 : 7); s_rec_last = -1; return; }
     r->final = *final;
     r->t_frame = now;
@@ -6407,27 +6739,12 @@ static void rec_end(const Surface *final)
     if (step > 0 && p) r->period = (int64_t)((double)r->period / (double)step + 0.5) * step;
     if (r->period < freq / 120) r->period = freq / 120;
     if (r->period > freq / 10) r->period = freq / 10;
-    {   /* RECOMP_INTERP_ONLY=c|v (diagnostic): blend only constants, only vertex bytes, or nothing (n). */
-        static const char *only = (const char *)-1;
-        if (only == (const char *)-1) only = getenv("RECOMP_INTERP_ONLY");
-        rec_pair(r, only && (*only == 'v' || *only == 'n') ? NULL : p);
-        rec_vpair(r, only && (*only == 'c' || *only == 'n') ? NULL : p);
-        lights_blend(r, only && *only == 'n' ? NULL : p);
-        placed_was(r, only && *only == 'n' ? NULL : p);
-        shades_was(r, only && *only == 'n' ? NULL : p);
-        if (p && !r->cut && !(only && (*only == 'v' || *only == 'n'))) particles_was(r, p);
-    }
-    rec_dump(r, p);
     rec_snapshot(r, s_rec_w);
-    if (r->bad) { s_rec_last = -1; return; }
-    r->valid = 1;
-    s_rec_last = s_rec_w;
-    /* A next pair the display never reached is dropped for the newer one. */
-    if (s_rec_act < 0) s_rec_act = s_rec_w;
-    else {
-        if (s_rec_pend >= 0) s_rec_act = s_rec_pend;
-        s_rec_pend = s_rec_w;
-    }
+    s_rec_last = -1;                        /* until it is matched (match_take) */
+    if (r->bad) return;
+    /* A next pair the display never reached is dropped for the newer one: its record is free for the next frame. */
+    if (s_rec_pend >= 0) { s_rec_act = s_rec_pend; s_rec_pend = -1; }
+    match_start(r, p);
 }
 
 /* For each render target a kept frame touches: a stand-in its replays draw into, and a snapshot of the
@@ -6868,10 +7185,14 @@ static int interp_budget(int64_t now)
     step = s_step_qpc;
     SDL_UnlockSpinlock(&s_tick_lock);
     if (!step) return 1;                    /* no step clock (menus): nothing to keep pace with */
-    /* Behind: the next step is due already (catching up after a load). Nothing is presented, as with the mod
-     * off: presenting here (a swapchain wait each) held the title's catch-up steps to 45 ms instead of 16, the
-     * clock dropped 0.9 s instead of 0.5 at a race start, and the race came out differently. */
-    if (now >= tick + step_slack(step)) return 0;
+    /* Behind: the next step is due already (catching up after a load). Few images are made then, as the title needs
+     * the time: at the full rate its catch-up steps took 45 ms instead of 16 at a race start, and the clock dropped
+     * more time. With none at all, one slow step stopped the picture for the 50 to 100 ms the title took to catch up. */
+    if (now >= tick + step_slack(step)) {
+        if (now - last < qpf() / 64) return 0;
+        last = now;
+        return 1;
+    }
     if (tick != step_of) { step_of = tick; used = 0; }
     /* Over budget after frames in between this step: the last one stays up. Presenting the pair's end frame
      * here moved the shown moment to the pair's end, and at a high frame cap (the budget spent every step) every
@@ -6902,6 +7223,7 @@ static int64_t interp_beat(int64_t real)
     }
     if (limit > 0 && refresh > limit + limit / 4) return real;
     step = interp_interval();
+    if (limit <= 0 || step < qpf() * 4 / 5 / refresh) return real;      /* more images than it shows: the display takes the newest */
     if (step < qpf() / refresh) step = qpf() / refresh;
     n = last ? (real - last + step / 2) / step : 0;
     beat += n * step;
@@ -6921,7 +7243,10 @@ static int interp_present(FlipPacing *pacing)
     float t;
     int ok;
     if (xbox_FramebufferOverlay(&ovl)) { WHY(2); interp_trace(NULL, 0, 0, 0); return 0; }
+    if (s_rec_act < 0) match_take(1);
     if (s_rec_act < 0 || !s_rec[s_rec_act].valid) { WHY(0); interp_trace(NULL, 0, 0, 0); return interp_holding(); }
+    /* The pair being matched, when the image is past the one before it (it is nearly done). */
+    match_take(s_rec_pend < 0 && now - s_rec[s_rec_act].period - s_flip_lat - qpf() / 1000 > s_rec[s_rec_act].t_frame);
     r = &s_rec[s_rec_pend >= 0 ? s_rec_pend : s_rec_act];
     moment = interp_beat(now - r->period - s_flip_lat - qpf() / 1000);
     if (moment < s_moment) moment = s_moment;
@@ -6997,7 +7322,7 @@ replay:
         if (each < 0) each = getenv("RECOMP_INTERP_TRACE") && atoi(getenv("RECOMP_INTERP_TRACE")) >= 2;
         if (each)
             fprintf(stderr, "[INTERP_T] %.3f %.3f %d %d %.3f\n", now * 1000.0 / (double)qpf(), moment * 1000.0 / (double)qpf(),
-                    SDL_GetAtomicInt(&s_title_busy), s_rec_act, t);
+                    0, s_rec_act, t);
     }
     return 1;
 }
@@ -7158,20 +7483,23 @@ void nv2a_d3d_interp_frame(float t, int need_new)
     if (!s_shown)
         return;
     SDL_SetAtomicInt(&s_interp_on, 1);
-    SDL_SetAtomicInt(&s_title_busy, 0);
+    /* The renderer is making them by itself (interp_due). Asked for on the title's clock as well, one that came just
+     * after another was dropped and the next was a whole frame away: 130 images a second at a limit of 180, the
+     * drawing thread idle. */
+    if (SDL_GetAtomicInt(&s_self_paced)) return;
     request_raise(&s_interp_req);
     request_wait(&s_interp_req);
 }
 
-/* While the title runs a simulation step it asks for no frames, for as long as the step takes. Frames are
- * made from snapshots, not from the targets the title is drawing into now, so the window gets them from
- * here at the usual rate. */
+/* Frames are made from snapshots, not from the targets the title is drawing into now, so the window gets them from
+ * here at the usual rate whatever the title is doing. It asks for them only until the first, and when there are
+ * none to make. */
 static int64_t interp_interval(void)
 {
     static int limit = -2;
     int64_t base;
     if (limit == -2) limit = recomp_frame_limit_from_env();
-    base = qpf() / (limit > 0 ? limit : 240);
+    base = qpf() / (limit > 0 ? limit : 1000);
     /* Never faster than the GPU makes them, with room left for the title's own frames (s_interp_room): asked
      * for at the frame limit regardless, heavy settings (4x scale, MSAA) queued frames behind each other,
      * starved the title's steps (20 a second, not 30) and showed them unevenly, with repeats. */
@@ -7180,10 +7508,10 @@ static int64_t interp_interval(void)
 
 static int64_t s_busy_retry;
 
-static int interp_while_busy(void)
+static int interp_due(void)
 {
     int64_t now;
-    if (!SDL_GetAtomicInt(&s_title_busy) || !SDL_GetAtomicInt(&s_manual_present) || s_rec_act < 0)
+    if (!SDL_GetAtomicInt(&s_interp_on) || !SDL_GetAtomicInt(&s_manual_present) || (s_rec_act < 0 && s_match < 0))
         return 0;
     now = qpc();
     return now >= s_busy_retry && now - s_last_present_qpc >= interp_interval();
@@ -7208,7 +7536,7 @@ void nv2a_d3d_tick(void)
     if (interp || SDL_GetAtomicInt(&s_repeat)) {
         FlipPacing pacing = { SDL_GetAtomicInt(&s_manual_present) != 0, 0 };
         rec_outside_begin();
-        /* A frame made while the title was busy may have just gone out: keep to the frame rate. */
+        /* One may have just gone out: keep to the frame rate. */
         int too_soon = interp && s_rec_act >= 0 && qpc() - s_last_present_qpc < interp_interval() * 3 / 4;
         if (!too_soon && !(interp && interp_present(&pacing))) {
             if (interp) s_moment = s_flip_moment;       /* the newest frame: those in between go on from it */
@@ -7224,13 +7552,14 @@ void nv2a_d3d_tick(void)
         else request_complete(&s_repeat);
         return;
     }
-    if (interp_while_busy()) {
+    if (interp_due()) {
         FlipPacing pacing = { 1, 0 };
         int shown;
         int64_t before = s_last_present_qpc;
         rec_outside_begin();
         shown = interp_present(&pacing);
         rec_outside_end();
+        SDL_SetAtomicInt(&s_self_paced, shown);
         /* Handled without presenting (over budget, or the title behind): the next try waits a frame too. Retried
          * at once, this thread asked tens of thousands of times a second, and the title's catch-up steps after a
          * load took 90 ms instead of 27. */

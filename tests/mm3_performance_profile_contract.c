@@ -32,7 +32,7 @@ static void profile(const char *name, const char *scale, const char *msaa,
     assert(strcmp(getenv("RECOMP_DRAW_DISTANCE"), distance) == 0);
     assert(strcmp(getenv("RECOMP_ANISO"), "16") == 0);
     assert(strcmp(getenv("RECOMP_FPS_LIMIT"), fps) == 0);
-    assert(recomp_frame_limit_parse(getenv("RECOMP_FPS_LIMIT")) == atoi(fps));
+    assert(recomp_frame_limit_parse(getenv("RECOMP_FPS_LIMIT")) == (strcmp(fps, "auto") ? atoi(fps) : recomp_display_refresh()));
 }
 
 int main(void)
@@ -40,11 +40,11 @@ int main(void)
     const char *names[] = {"Balanced", "Quality", "LowPower"};
     const char *overrides[] = {"2.25", "8", "1.25", "4", "45"};
     size_t i, j;
-    profile(NULL, "2.0", "4", "2", "60");
-    profile("", "2.0", "4", "2", "60");
-    profile("unknown", "2.0", "4", "2", "60");
-    profile("Balanced", "2.0", "4", "2", "60");
-    profile("quality", "3.0", "8", "3", "60");
+    profile(NULL, "2.0", "4", "4", "auto");
+    profile("", "2.0", "4", "4", "auto");
+    profile("unknown", "2.0", "4", "4", "auto");
+    profile("Balanced", "2.0", "4", "4", "auto");
+    profile("quality", "3.0", "8", "4", "auto");
     profile("LOWPOWER", "1.5", "1", "1", "30");
 
     clear_settings();

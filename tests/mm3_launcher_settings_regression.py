@@ -203,7 +203,7 @@ def cases():
           "RECOMP_FULLSCREEN": "", "RECOMP_FPS_LIMIT": "120"}, [], False),
         ("invalid-environment", {"RECOMP_FPS_LIMIT": "75", "RECOMP_RENDER_SCALE": "nan", "RECOMP_MSAA": "3",
                                  "RECOMP_ASPECT": "wide", "RECOMP_NET_PEERS": "host\nother"},
-         None, {"RECOMP_FPS_LIMIT": "60", "RECOMP_RENDER_SCALE": "", "RECOMP_MSAA": "4",
+         None, {"RECOMP_FPS_LIMIT": "auto", "RECOMP_RENDER_SCALE": "", "RECOMP_MSAA": "4",
                 "RECOMP_ASPECT": "", "RECOMP_NET_PEERS": ""}, [], False),
         ("invalid-saved", {"RECOMP_FPS_LIMIT": "30", "RECOMP_RENDER_SCALE": "1.5", "RECOMP_MSAA": "1"},
          "RECOMP_FPS_LIMIT=75\nRECOMP_RENDER_SCALE=2.0\nRECOMP_MSAA=3\nUNKNOWN_SETTING=1\nmalformed line\n",
@@ -227,7 +227,7 @@ def cases():
         ("reset", {"RECOMP_FPS_LIMIT": "30", "RECOMP_RENDER_SCALE": "1.5", "RECOMP_KEYMAP": "A:51",
                    "RECOMP_PADMAP": "BLACK:LB", "MM3_DEV_HOTKEYS": "HUD:71"},
          "RECOMP_FPS_LIMIT=120\nRECOMP_RENDER_SCALE=3\nRECOMP_KEYMAP=A:41\n",
-         {"RECOMP_FPS_LIMIT": "60", "RECOMP_RENDER_SCALE": "", "MM3_MOD_COLLISION_FIX": "1"}, [], True),
+         {"RECOMP_FPS_LIMIT": "auto", "RECOMP_RENDER_SCALE": "", "MM3_MOD_COLLISION_FIX": "1"}, [], True),
     ]
 
 
