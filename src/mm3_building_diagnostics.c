@@ -449,11 +449,13 @@ void sub_001C7B15(void)
     }
 }
 
+int mm3_occluder_test(void); /* mm3_visibility.c */
+
 void sub_001A67BA(void)
 {
     BuildingFrame *frame = s_active;
     uint32_t caller = frame ? read_word(g_esp) : 0;
-    sub_001A67BA_original();
+    if (!mm3_occluder_test()) sub_001A67BA_original();
     if (caller == 0x00168AB6u) frame->auxiliary_reject = (int)(g_eax & 255u);
     if (caller == 0x00168889u) {
         ++frame->cell_auxiliary_calls;

@@ -182,3 +182,69 @@ finished:
     g_fp_stack[(top + 6) & 7u] = f6;
     g_fp_stack[(top + 7) & 7u] = f7;
 }
+
+/* sub_001A67BA without its size check: is the box at ecx hidden behind any of the level's occluders? One call
+ * of the leaf per occluder, and a dense city has many of them, nearly all "no". Those are found here with the
+ * box's axes scaled once (Washington asked the leaf 40,000 times an update); the leaf still runs for the first that may hide the box, or the last, and leaves
+ * behind exactly what the retail loop would. 0: not handled, nothing touched. */
+int mm3_occluder_test(void)
+{
+    uint32_t group, count, at, n = 0;
+    if (MEM8(g_esp + 4)) return 0;
+    PUSH32(g_esp, g_ebx);
+    PUSH32(g_esp, g_esi);
+    if ((int32_t)g_eax < 0) g_eax = MEM32(g_edx + 0xD8);
+    g_eax *= 0x58;
+    group = g_eax + g_edx + 0x24;
+    PUSH32(g_esp, g_edi);
+    g_edx = group;
+    g_edi = count = MEM32(group + 8);
+    SET_LO8(g_eax, 0);
+    if (count) {
+        at = MEM32(group) + 4;
+#ifdef VISIBILITY_SSE
+        if (g_fp_control_word & 0x300u) {       /* sums in doubles: how the title runs */
+            float axis[9];
+            __m128d x01, x23, y01, y23, z01, z23;
+            const __m128d sign = _mm_set1_pd(-0.0);
+            uint32_t i;
+            for (i = 0; i < 9; ++i) axis[i] = (float)((double)MEMF(g_ecx + 0x30 + 4 * (i / 3)) * MEMF(g_ecx + 4 * i));
+            x01 = _mm_setr_pd(MEMF(g_ecx + 0x24), axis[6]); x23 = _mm_setr_pd(axis[3], axis[0]);
+            y01 = _mm_setr_pd(MEMF(g_ecx + 0x28), axis[7]); y23 = _mm_setr_pd(axis[4], axis[1]);
+            z01 = _mm_setr_pd(MEMF(g_ecx + 0x2C), axis[8]); z23 = _mm_setr_pd(axis[5], axis[2]);
+            /* An empty list hides everything and leaves the previous one's scratch: never step onto one. */
+            for (; n + 1 < count && MEM32(at + 0x30C + 0x180); ++n, at += 0x30C) {
+                const uint32_t planes = MEM32(at + 0x180);
+                for (i = 0; i < planes; ++i) {
+                    const __m128 plane = _mm_loadu_ps((const float *)XBOX_PTR(at + i * 0x10));
+                    const __m128d xy = _mm_cvtps_pd(plane), zw = _mm_cvtps_pd(_mm_movehl_ps(plane, plane));
+                    const __m128d px = _mm_unpacklo_pd(xy, xy), py = _mm_unpackhi_pd(xy, xy), pz = _mm_unpacklo_pd(zw, zw);
+                    /* The leaf's order: Z, Y, X; then the three projections, the one of 0x18 first. */
+                    const __m128d s01 = _mm_add_pd(_mm_add_pd(_mm_mul_pd(pz, z01), _mm_mul_pd(py, y01)), _mm_mul_pd(px, x01));
+                    const __m128d s23 = _mm_andnot_pd(sign, _mm_add_pd(_mm_add_pd(_mm_mul_pd(pz, z23), _mm_mul_pd(py, y23)), _mm_mul_pd(px, x23)));
+                    const __m128d centre = _mm_add_sd(s01, _mm_unpackhi_pd(zw, zw));
+                    const __m128d reach = _mm_add_sd(_mm_add_sd(_mm_andnot_pd(sign, _mm_unpackhi_pd(s01, s01)), s23), _mm_unpackhi_pd(s23, s23));
+                    if (_mm_comile_sd(_mm_xor_pd(sign, reach), centre)) break;      /* not behind this plane */
+                }
+                if (i >= planes) break;
+            }
+        }
+#endif
+        for (; n < count; ++n, at += 0x30C) {
+            g_ebx = n;
+            g_esi = at;
+            PUSH32(g_esp, MEM32(at + 0x180));
+            g_edx = at;
+            g_seh_ebp = g_ebp;
+            PUSH32(g_esp, 0x001A685Au);
+            sub_001C793A();
+            if (LO8(g_eax)) break;
+        }
+    }
+    POP32(g_esp, g_edi);
+    POP32(g_esp, g_esi);
+    POP32(g_esp, g_ebx);
+    g_seh_ebp = g_ebp;
+    g_esp += 8; /* ret 4 */
+    return 1;
+}

@@ -106,6 +106,26 @@ static void seed(unsigned test)
     }
 }
 
+/* A list of occluders at 2048: the box, planes and numbers of seed(), sorted so that most do not hide the box. */
+static void seed_occluders(unsigned test)
+{
+    unsigned count = test % 5, i, n;
+    seed(test);
+    MEM32(4100) = 0;                        /* no size check */
+    g_edx = 1100;
+    g_eax = test % 3 ? 0xFFFFFFFFu : 1;
+    MEM32(1100 + 0xD8) = 0;
+    MEM32(1100 + 0x24) = MEM32(1100 + 0x24 + 0x58) = 5000;
+    MEM32(1100 + 0x24 + 8) = MEM32(1100 + 0x24 + 0x58 + 8) = count;
+    for (i = 0; i < count; ++i) {
+        uint32_t at = 5004 + i * 0x30C;
+        MEM32(at + 0x180) = test % 7 ? 1 + next_random() % 3 : next_random() % 3;
+        for (n = 0; n < 12; ++n)
+            if (test % 17 || next_random() % 9) MEMF(at + n * 4) = (float)random_number();
+        if (test % 11 == 0) MEM32(at + 12) = MEM32(512 + (next_random() % 15) * 4);
+    }
+}
+
 static double benchmark(void (*function)(void), unsigned iterations)
 {
     LARGE_INTEGER start, end, frequency;
@@ -146,6 +166,33 @@ int main(int argc, char **argv)
         }
     }
     puts("PASS: 200000 exact visibility state/memory cases");
+    {
+        unsigned hidden = 0, steps[2] = {0, 0};
+        for (i = 0; i < 400000; ++i) {
+            State start, expected, actual;
+            seed_occluders(i);
+            start = snapshot();
+            memcpy(initial, memory, sizeof memory);
+            occluder_oracle();
+            expected = snapshot();
+            memcpy(expected_memory, memory, sizeof memory);
+            hidden += expected.ax & 1;
+            ++steps[(expected.dx - 5004) / 0x30C > 0 && expected.dx >= 5004];
+            restore(start);
+            memcpy(memory, initial, sizeof memory);
+            if (!mm3_occluder_test()) { puts("FAIL: occluder list not handled"); return 1; }
+            actual = snapshot();
+            if (memcmp(&expected, &actual, sizeof expected) || memcmp(expected_memory, memory, sizeof memory)) {
+                printf("FAIL occluder case %u: control=%04X top=%d list=%u\n", i, start.cw, start.top, i % 5);
+                return 1;
+            }
+        }
+        if (hidden < 20000 || hidden > 380000 || steps[1] < 20000) { puts("FAIL: occluder cases too one-sided"); return 1; }
+        printf("PASS: 400000 exact occluder list cases, %u hidden, %u past the first\n", hidden, steps[1]);
+        seed_occluders(9);
+        MEM32(4100) = 1;
+        if (mm3_occluder_test()) { puts("FAIL: the size check was skipped"); return 1; }
+    }
     if (argc > 1) {
         /* The strict half-space test accepts the just-beyond-tangent case. */
         seed(5);
