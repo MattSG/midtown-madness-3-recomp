@@ -51,8 +51,8 @@ static DWORD WINAPI acknowledge(void *unused)
 }
 int main(void)
 {
-    const uint32_t positions[][2] = {{0x20000,0x20000},{0x30000,0x20000},
-                                     {0x90000,0x10000},{0x10000,0x90000}};
+    const uint32_t positions[][3] = {{0x20000,0x20000,0},{0x60000,0x20000,0},
+                                     {0x90000,0x10000,1},{0x10000,0x90000,1}};
     unsigned i;
     g_xbox_mem_offset = (ptrdiff_t)ram;
     MEM32(0x351F48)=0x2000; MEM32(0x2000+0x17C8)=0x10000;
@@ -61,14 +61,15 @@ int main(void)
         HANDLE thread;
         MEM32(0x2000)=positions[i][0]; MEM32(0x3044)=positions[i][1];
         MEM32(0x110410)=0x15; observed=0; g_esp=0x400;
-        thread=CreateThread(NULL,0,acknowledge,NULL,0,NULL); assert(thread);
+        thread=NULL;
+        if (positions[i][2]) { thread=CreateThread(NULL,0,acknowledge,NULL,0,NULL); assert(thread); }
         sub_00344AB0();
-        assert(WaitForSingleObject(thread,1000)==WAIT_OBJECT_0); CloseHandle(thread);
-        assert(observed==1); assert(MEM32(0x110410)==0x15);
+        if (thread) { assert(WaitForSingleObject(thread,1000)==WAIT_OBJECT_0); CloseHandle(thread); }
+        assert(observed==(LONG)positions[i][2]); assert(MEM32(0x110410)==0x15);
         assert(g_esp==0x404 && g_eax==0x10000 && g_ecx==0x10015);
     }
     assert(watch_calls==1);
-    puts("PASS: every XDK flush waits for acknowledgement, including zero/small lag and wrap");
+    puts("PASS: a kick waits for acknowledgement beyond 256 KB of lag or across a wrap, and not before");
     return 0;
 }
 '''

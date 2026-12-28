@@ -507,7 +507,7 @@ static Op *op_add(OpKind kind)
  * again. */
 #define UNI_SLOTS 4
 static uint8_t *s_last_uni[2][UNI_SLOTS];
-static uint32_t s_last_uni_len[2][UNI_SLOTS];
+static uint32_t s_last_uni_len[2][UNI_SLOTS], s_last_uni_cap[2][UNI_SLOTS];
 static uint32_t s_last_uni_cmd;
 static int s_vsh_cache_reference;
 
@@ -528,10 +528,13 @@ static int rec_uniform(int fragment, uint32_t slot, const void *data, uint32_t b
     o->a = off;
     o->b = bytes;
     {
-        uint8_t *keep = (uint8_t *)realloc(s_last_uni[fragment][slot], bytes);
+        uint8_t *keep = s_last_uni[fragment][slot];
+        if (s_last_uni_cap[fragment][slot] < bytes && (keep = (uint8_t *)realloc(keep, bytes)) != NULL) {
+            s_last_uni[fragment][slot] = keep;
+            s_last_uni_cap[fragment][slot] = bytes;
+        }
         if (keep) {
             memcpy(keep, data, bytes);
-            s_last_uni[fragment][slot] = keep;
             s_last_uni_len[fragment][slot] = bytes;
         } else {
             s_last_uni_len[fragment][slot] = 0;
@@ -583,6 +586,9 @@ static int rec_on(void) { return s_rec_live && !s_rec_pause; }
  * counted towards the decision (rec_end). */
 static int64_t s_interp_off_until;
 static int64_t s_tick_qpc, s_step_qpc;  /* the title's step clock (nv2a_sdlgpu_tick_started) */
+/* How long after its start a step counts as behind: a step, but no less than one at 30 a second. A 60 Hz step
+ * starts a few ms late now and then with nothing to catch up, and stopped the frames in between each time. */
+static int64_t step_slack(int64_t step) { return step > qpf() / 30 ? step : qpf() / 30; }
 static SDL_SpinLock s_tick_lock;
 static int s_interp_backoff = 5, s_win_late, s_win_flips;
 static void rec_data(SDL_GPUCopyPass *cp);
@@ -1407,6 +1413,9 @@ static SDL_GPUSampler *sampler(const NvD3DTexture *t, int levels, int reduce,
 
 static void display_config(int now);
 
+static int surface_copy_later(uint32_t phys, uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint8_t *dst,
+                              uint32_t pitch);
+
 int nv2a_d3d_init(void)
 {
     const char *e;
@@ -1523,6 +1532,7 @@ int nv2a_d3d_init(void)
     if ((e = getenv("RECOMP_ANISO")) != NULL) s_aniso = (uint32_t)atoi(e);
     if (s_aniso < 1) s_aniso = 1;
     if (s_aniso > 16) s_aniso = 16;
+    nv2a_d3d_surface_copy_later = surface_copy_later;
     s_init_state = 1;
     fprintf(stderr, "[SDLGPU] renderer ready: %ux%u internal, display aspect %.3f, %ux AF\n",
             (uint32_t)(GUEST_W * s_scale * widen() + 0.5f), (uint32_t)(GUEST_H * s_scale + 0.5f),
@@ -2120,6 +2130,10 @@ static uint64_t texture_probe(const uint8_t *p, size_t n)
     return (h ^ v) * 0x100000001B3ull;
 }
 
+static unsigned s_later_n;              /* copies queued by surface_copy_later */
+static int later_before(const NvD3DTexture *t);
+static void later_patch(const NvD3DTexture *t, SDL_GPUTexture *v);
+
 static SDL_GPUTexture *texture_get_impl(const NvD3DTexture *t, int *guest_levels)
 {
     TexLayout L;
@@ -2263,7 +2277,9 @@ static SDL_GPUTexture *texture_get_impl(const NvD3DTexture *t, int *guest_levels
 static SDL_GPUTexture *texture_get_with_levels(const NvD3DTexture *t, int *guest_levels)
 {
     int64_t t0 = s_prof_on > 0 ? qpc() : 0;
+    int patch = s_later_n && later_before(t);
     SDL_GPUTexture *v = texture_get_impl(t, guest_levels);
+    if (patch && v) later_patch(t, v);
     if (s_prof_on > 0) s_prof[PROF_TEXTURE] += qpc() - t0;
     return v;
 }
@@ -2882,35 +2898,33 @@ void nv2a_d3d_zpass_clear(void)
 /* A block of a render target in guest pixels (nearest sampling when the host
  * target is scaled), B8G8R8A8 with the alpha kept raw: the 2D engine's blits
  * from a surface the GPU drew into (nv2a_pb_exec.c) read it this way. */
-/* One download buffer for every surface read, grown on demand. Each read waits
- * for its fence before mapping, so the buffer is idle whenever it is reused. */
-static SDL_GPUTransferBuffer *s_read_tb;
-static uint32_t s_read_cap;
+/* A read of a surface's guest pixels: the host pixels it covers, downloaded into tb. */
+typedef struct {
+    SDL_GPUTransferBuffer *tb;
+    uint32_t cap, x, y, w, h, sw, sh, iw, ih, hx0, hy0, bw, bh;
+} SurfRead;
 
-static SDL_GPUTransferBuffer *read_buffer(uint32_t bytes)
+/* The read's download buffer, kept and grown on demand. A read is waited for before its buffer is reused. */
+static int read_buffer(SurfRead *q, uint32_t bytes)
 {
     SDL_GPUTransferBufferCreateInfo ci;
-    if (s_read_tb && bytes <= s_read_cap) return s_read_tb;
-    if (s_read_tb) SDL_ReleaseGPUTransferBuffer(s_dev, s_read_tb);
+    if (q->tb && bytes <= q->cap) return 1;
+    if (q->tb) SDL_ReleaseGPUTransferBuffer(s_dev, q->tb);
     memset(&ci, 0, sizeof ci);
     ci.usage = SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD;
     ci.size = bytes < 64u * 1024u ? 64u * 1024u : bytes;
-    s_read_tb = SDL_CreateGPUTransferBuffer(s_dev, &ci);
-    s_read_cap = s_read_tb ? ci.size : 0;
-    return s_read_tb;
+    q->tb = SDL_CreateGPUTransferBuffer(s_dev, &ci);
+    q->cap = q->tb ? ci.size : 0;
+    return q->tb != NULL;
 }
 
-int nv2a_d3d_surface_read(uint32_t phys, uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t *out)
+static int surf_read_record(SurfRead *q, uint32_t phys, uint32_t x, uint32_t y, uint32_t w, uint32_t h)
 {
     Surface *s;
-    SDL_GPUTransferBuffer *tb;
     SDL_GPUTextureRegion r;
     SDL_GPUTextureTransferInfo info;
-    SDL_GPUFence *fence = NULL;
-    const uint8_t *m;
-    uint32_t hx0, hy0, hx1, hy1, bw, bh, i, j;
-    int ok = 0;
-    if (!s_dev || !out || !w || !h) return 0;
+    uint32_t hx0, hy0, hx1, hy1, bw, bh;
+    if (!s_dev || !w || !h) return 0;
     s = surface_find(phys);
     if (!s || !s->tex || s->bpp != 4 || !s->w || !s->h || x + w > s->w || y + h > s->h || s->clear) return 0;
     hx0 = (uint32_t)((uint64_t)x * s->iw / s->w);
@@ -2921,37 +2935,164 @@ int nv2a_d3d_surface_read(uint32_t phys, uint32_t x, uint32_t y, uint32_t w, uin
     if (hy1 <= hy0) hy1 = hy0 + 1;
     if (hx1 > s->iw || hy1 > s->ih) return 0;
     bw = hx1 - hx0; bh = hy1 - hy0;
-    tb = read_buffer(bw * bh * 4);
-    if (!tb || !copy_begin()) return 0;
+    if (!read_buffer(q, bw * bh * 4) || !copy_begin()) return 0;
     memset(&r, 0, sizeof r);
     memset(&info, 0, sizeof info);
     r.texture = s->tex; r.x = hx0; r.y = hy0; r.w = bw; r.h = bh; r.d = 1;
-    info.transfer_buffer = tb;
+    info.transfer_buffer = q->tb;
     SDL_DownloadFromGPUTexture(s_copy, &r, &info);
     copy_end();
+    q->x = x; q->y = y; q->w = w; q->h = h; q->sw = s->w; q->sh = s->h; q->iw = s->iw; q->ih = s->ih;
+    q->hx0 = hx0; q->hy0 = hy0; q->bw = bw; q->bh = bh;
+    return 1;
+}
+
+/* The downloaded pixels at guest size, once the GPU is done with them. */
+static int surf_read_take(const SurfRead *q, uint8_t *out, uint32_t pitch)
+{
+    const uint8_t *m = (const uint8_t *)SDL_MapGPUTransferBuffer(s_dev, q->tb, false);
+    uint32_t i, j;
+    if (!m) return 0;
+    for (j = 0; j < q->h; j++) {
+        uint32_t hy = (uint32_t)(((uint64_t)(q->y + j) * 2 + 1) * q->ih / ((uint64_t)q->sh * 2));
+        const uint32_t *row;
+        uint32_t *o = (uint32_t *)(out + (size_t)j * pitch);
+        hy = hy < q->hy0 ? 0 : hy - q->hy0;
+        if (hy >= q->bh) hy = q->bh - 1;
+        row = (const uint32_t *)(m + (size_t)hy * q->bw * 4);
+        for (i = 0; i < q->w; i++) {
+            uint32_t hx = (uint32_t)(((uint64_t)(q->x + i) * 2 + 1) * q->iw / ((uint64_t)q->sw * 2));
+            hx = hx < q->hx0 ? 0 : hx - q->hx0;
+            if (hx >= q->bw) hx = q->bw - 1;
+            o[i] = row[hx];
+        }
+    }
+    SDL_UnmapGPUTransferBuffer(s_dev, q->tb);
+    return 1;
+}
+
+int nv2a_d3d_surface_read(uint32_t phys, uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t *out)
+{
+    static SurfRead q;
+    SDL_GPUFence *fence = NULL;
+    if (!out || !surf_read_record(&q, phys, x, y, w, h)) return 0;
     submit(&fence);
     if (fence) {
         wait_for_fence(&fence);
         SDL_ReleaseGPUFence(s_dev, fence);
     }
-    if ((m = (const uint8_t *)SDL_MapGPUTransferBuffer(s_dev, tb, false)) != NULL) {
-        for (j = 0; j < h; j++) {
-            uint32_t hy = (uint32_t)(((uint64_t)(y + j) * 2 + 1) * s->ih / ((uint64_t)s->h * 2));
-            const uint32_t *row;
-            hy = hy < hy0 ? 0 : hy - hy0;
-            if (hy >= bh) hy = bh - 1;
-            row = (const uint32_t *)(m + (size_t)hy * bw * 4);
-            for (i = 0; i < w; i++) {
-                uint32_t hx = (uint32_t)(((uint64_t)(x + i) * 2 + 1) * s->iw / ((uint64_t)s->w * 2));
-                hx = hx < hx0 ? 0 : hx - hx0;
-                if (hx >= bw) hx = bw - 1;
-                out[(size_t)j * w + i] = row[hx];
-            }
+    return surf_read_take(&q, (uint8_t *)out, w * 4);
+}
+
+/* Reads the title made with the 2D engine, finished when the GPU gets there (nv2a_d3d_surface_copy_later):
+ * waiting for a few pixels at the end of a frame meant waiting for the whole frame, 10 ms of every step. */
+static struct { SurfRead q; SDL_GPUFence *fence; uint8_t *dst; uint32_t pitch;
+                SDL_GPUTexture *patch; uint32_t pw, ph; } s_later[4];
+static unsigned s_later_head;
+
+static int later_finish(int wait)
+{
+    while (s_later_n) {
+        unsigned k = s_later_head;
+        if (s_later[k].fence) {
+            if (!wait && !SDL_QueryGPUFence(s_dev, s_later[k].fence)) return 0;
+            wait_for_fence(&s_later[k].fence);
+            SDL_ReleaseGPUFence(s_dev, s_later[k].fence);
+            s_later[k].fence = NULL;
         }
-        SDL_UnmapGPUTransferBuffer(s_dev, tb);
-        ok = 1;
+        surf_read_take(&s_later[k].q, s_later[k].dst, s_later[k].pitch);
+        s_later_head = (k + 1) % 4;
+        s_later_n--;
     }
-    return ok;
+    return 1;
+}
+
+/* All of it, when any queued copy lands in [p, p + bytes). */
+static void later_touch(const uint8_t *p, size_t bytes)
+{
+    unsigned i;
+    for (i = 0; i < s_later_n; i++) {
+        unsigned k = (s_later_head + i) % 4;
+        if (s_later[k].dst < p + bytes && p < s_later[k].dst + (size_t)s_later[k].pitch * s_later[k].q.h) {
+            later_finish(1);
+            return;
+        }
+    }
+}
+
+/* A picture the queued copies land in is patched on the GPU (later_patch), with no wait: 1. The formats that
+ * cannot be are waited for, and texture_get_impl then finds the pixels in guest memory: 0. */
+static int later_before(const NvD3DTexture *t)
+{
+    TexLayout L;
+    const uint8_t *p = guest(t->addr);
+    unsigned i;
+    int hit = 0;
+    if (!tex_layout(t, &L) || !guest_ok(t->addr, L.total)) return 0;
+    for (i = 0; i < s_later_n; i++) {
+        unsigned k = (s_later_head + i) % 4;
+        size_t off = (size_t)(s_later[k].dst - p);
+        if (s_later[k].dst + (size_t)s_later[k].pitch * s_later[k].q.h <= p || s_later[k].dst >= p + L.total) continue;
+        if (L.kind != K_LIN || (t->color != 0x12 && t->color != 0x1E) || s_later[k].dst < p || !s_later[k].patch ||
+            t->pitch != s_later[k].pitch || off % t->pitch / 4 + s_later[k].q.w > t->width ||
+            off / t->pitch + s_later[k].q.h > t->height) {
+            later_finish(1);
+            return 0;
+        }
+        hit = 1;
+    }
+    return hit;
+}
+
+static void later_patch(const NvD3DTexture *t, SDL_GPUTexture *v)
+{
+    const uint8_t *p = guest(t->addr);
+    unsigned i;
+    for (i = 0; i < s_later_n; i++) {
+        unsigned k = (s_later_head + i) % 4;
+        SDL_GPUTextureLocation a, b;
+        size_t off = (size_t)(s_later[k].dst - p);
+        if (s_later[k].dst < p || off >= (size_t)t->pitch * t->height || !copy_begin()) continue;
+        memset(&a, 0, sizeof a);
+        memset(&b, 0, sizeof b);
+        a.texture = s_later[k].patch;
+        b.texture = v; b.x = (uint32_t)(off % t->pitch / 4); b.y = (uint32_t)(off / t->pitch);
+        SDL_CopyGPUTextureToTexture(s_copy, &a, &b, s_later[k].q.w, s_later[k].q.h, 1, false);
+    }
+}
+
+/* The same guest pixels as surf_read_take gives, as a small texture. */
+static void later_make_patch(unsigned k, SDL_GPUTexture *src)
+{
+    const SurfRead *q = &s_later[k].q;
+    SDL_GPUBlitInfo bi;
+    if (!s_later[k].patch || s_later[k].pw < q->w || s_later[k].ph < q->h) {
+        release_texture(&s_later[k].patch);
+        s_later[k].pw = q->w < 64 ? 64 : q->w; s_later[k].ph = q->h < 64 ? 64 : q->h;
+        s_later[k].patch = make_texture(s_later[k].pw, s_later[k].ph, 1, 0, SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM, USAGE_TARGET);
+        if (!s_later[k].patch) return;
+    }
+    memset(&bi, 0, sizeof bi);
+    bi.source.texture = src; bi.source.x = q->hx0; bi.source.y = q->hy0; bi.source.w = q->bw; bi.source.h = q->bh;
+    bi.destination.texture = s_later[k].patch; bi.destination.w = q->w; bi.destination.h = q->h;
+    bi.load_op = SDL_GPU_LOADOP_DONT_CARE;
+    bi.filter = SDL_GPU_FILTER_NEAREST;
+    SDL_BlitGPUTexture(s_cmd, &bi);
+}
+
+static int surface_copy_later(uint32_t phys, uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint8_t *dst, uint32_t pitch)
+{
+    unsigned k;
+    if (!w) { later_touch(dst, pitch); return 1; }
+    if (s_later_n == 4) later_finish(1);
+    k = (s_later_head + s_later_n) % 4;
+    if (!surf_read_record(&s_later[k].q, phys, x, y, w, h)) return 0;
+    later_make_patch(k, surface_find(phys)->tex);
+    submit(&s_later[k].fence);
+    s_later[k].dst = dst;
+    s_later[k].pitch = pitch;
+    s_later_n++;
+    return 1;
 }
 
 uint32_t nv2a_d3d_zpass_read(void)
@@ -3531,6 +3672,8 @@ static int writeback_finish(int wait)
 
 int nv2a_d3d_writeback_busy(void)
 {
+    if (!later_finish(0))
+        return 1;
     if (!s_wb_pending || writeback_finish(0))
         return 0;
     return 1;
@@ -4445,7 +4588,7 @@ static void rec_begin(void)
         tick = s_tick_qpc;
         step = s_step_qpc;
         SDL_UnlockSpinlock(&s_tick_lock);
-        if (s_rec_live && step && qpc() >= tick + 2 * step) s_rec_live = 0;
+        if (s_rec_live && step && qpc() >= tick + 2 * step_slack(step)) s_rec_live = 0;
     }
     {   /* Nor for a second after a hitch (a flip more than 133 ms after the one before: a load). The title is
          * about to catch up, and keeping the first frames of a new scene (every target copied, its draws
@@ -4484,11 +4627,51 @@ static void rec_begin(void)
     if (!r->vbuf || !r->ibuf) { fail("interpolation buffers"); s_rec_live = 0; }
 }
 
-static uint64_t fnv(uint64_t h, const void *data, size_t bytes)
+/* Mixes data (whole 32-bit words) into a key: only ever compared with others of the same run. */
+static uint64_t key_mix(uint64_t h, const void *data, size_t bytes)
 {
     const uint8_t *p = (const uint8_t *)data;
-    while (bytes--) h = (h ^ *p++) * 0x100000001B3ull;
+    for (; bytes >= 4; bytes -= 4, p += 4) {
+        uint32_t w;
+        memcpy(&w, p, 4);
+        h = (h ^ w) * 0x9E3779B97F4A7C15ull;
+        h ^= h >> 32;
+    }
     return h;
+}
+
+/* Sorts idx[0..n) by the 64-bit key at key0 + index * stride, then by the index; 0 without memory. */
+static int sort_by_key(uint32_t *idx, size_t n, const void *key0, size_t stride)
+{
+    typedef struct { uint64_t key; uint32_t i; } Keyed;
+    static Keyed *buf;
+    static size_t cap;
+    Keyed *a, *b;
+    size_t i, j, w;
+    void *g = rec_grow(buf, &cap, 2 * n + 2, sizeof *buf);
+    if (!g) return 0;
+    buf = a = (Keyed *)g;
+    b = a + n;
+#define BEFORE(x, y) ((x).key < (y).key || ((x).key == (y).key && (x).i < (y).i))
+    for (i = 0; i < n; i++) {       /* runs of 8 by insertion, then merged */
+        Keyed k;
+        memcpy(&k.key, (const uint8_t *)key0 + idx[i] * stride, 8);
+        k.i = idx[i];
+        for (j = i; j & 7 && BEFORE(k, a[j - 1]); j--) a[j] = a[j - 1];
+        a[j] = k;
+    }
+    for (w = 8; w < n; w *= 2) {
+        Keyed *t = a;
+        for (i = 0; i < n; i += 2 * w) {
+            size_t l = i, m = i + w < n ? i + w : n, r = m, e = i + 2 * w < n ? i + 2 * w : n;
+            for (j = i; j < e; j++) b[j] = l < m && (r == e || BEFORE(a[l], a[r])) ? a[l++] : a[r++];
+        }
+        a = b;
+        b = t;
+    }
+#undef BEFORE
+    for (i = 0; i < n; i++) idx[i] = a[i].i;
+    return 1;
 }
 
 /* Of four floats by their bits, eight bytes at a time. */
@@ -4508,6 +4691,7 @@ static int program_a0(const uint32_t (*prog)[4], uint32_t start, uint32_t slot, 
 {
     const uint32_t *ins = prog[slot];
     uint32_t reg = ins[2] >> 28, comp = (ins[1] >> 6) & 3, in, swz_v, swz_c, k, at;
+    uint8_t held[256] = { 0 };          /* the byte's values among the vertices */
     float scale;
     if (((ins[2] >> 26) & 3) != 1 || (ins[1] >> 8 & 1) || !verts) return 0;
     for (;;) {                                                  /* what last wrote its operand */
@@ -4531,8 +4715,11 @@ static int program_a0(const uint32_t (*prog)[4], uint32_t start, uint32_t slot, 
     if (!u->at[in][1] || (u->at[in][2] != 0 && u->at[in][2] != 4)) return 0;    /* a colour or bytes */
     if (u->at[in][2] == 0 && k < 3) k = 2 - k;                                  /* a colour is stored b, g, r, a */
     memset(at0, 0, CSET_FLOATS / 4);
-    for (at = u->at[in][0] - o->vstart + k; at < o->vlen; at += u->at[in][1]) {
-        float a = floorf((float)verts[at] * scale + 0.001f);
+    for (at = u->at[in][0] - o->vstart + k; at < o->vlen; at += u->at[in][1]) held[verts[at]] = 1;
+    for (k = 0; k < 256; k++) {
+        float a;
+        if (!held[k]) continue;
+        a = floorf((float)k * scale + 0.001f);
         if (a >= 0 && a < CSET_FLOATS / 4) at0[(int)a] = 1;
     }
     return 1;
@@ -4612,21 +4799,21 @@ static void rec_sets(Rec *r)
             }
             if (o->kind == OP_DRAWI && ub && open != (size_t)-1) {
                 uint64_t h = 0xCBF29CE484222325ull, layout = h;
-                h = fnv(h, &it->color, sizeof it->color);
-                if (pipe) h = fnv(h, &pipe->pipe, sizeof pipe->pipe);
+                h = key_mix(h, &it->color, sizeof it->color);
+                if (pipe) h = key_mix(h, &pipe->pipe, sizeof pipe->pipe);
                 if (samp) {
                     const SDL_GPUTextureSamplerBinding *b = (const SDL_GPUTextureSamplerBinding *)(r->arena + samp->a);
                     uint32_t k;
-                    for (k = 0; k < samp->b && k < 4; k++) h = fnv(h, &b[k].texture, sizeof b[k].texture);
+                    for (k = 0; k < samp->b && k < 4; k++) h = key_mix(h, &b[k].texture, sizeof b[k].texture);
                 }
                 if (ubc) {
                     const UbConsts *u = (const UbConsts *)(r->arena + ubc->a);
                     uint32_t k;
-                    for (k = 0; k < 16; k++) { h = fnv(h, &u->at[k][1], 12); layout = fnv(layout, &u->at[k][1], 12); }
+                    for (k = 0; k < 16; k++) { h = key_mix(h, &u->at[k][1], 12); layout = key_mix(layout, &u->at[k][1], 12); }
                 }
-                r->sets[open].key[0] = fnv(h, &o->a, sizeof o->a);
+                r->sets[open].key[0] = key_mix(h, &o->a, sizeof o->a);
                 r->sets[open].key[1] = h;               /* without the count: geometry culled differently */
-                r->sets[open].key[2] = fnv(layout, &o->a, sizeof o->a);     /* drawn with other textures: a car's all change at once */
+                r->sets[open].key[2] = key_mix(layout, &o->a, sizeof o->a);     /* drawn with other textures: a car's all change at once */
                 r->sets[open].keyed = 1;
                 open = (size_t)-1;
             }
@@ -4638,18 +4825,18 @@ static void rec_sets(Rec *r)
                 uint32_t k;
                 if (!g) { r->bad = 1; return; }
                 r->vd = (VDraw *)g;
-                h = fnv(h, &o->a, sizeof o->a);
-                h = fnv(h, &o->vlen, sizeof o->vlen);
-                h = fnv(h, &it->color, sizeof it->color);
-                if (pipe) h = fnv(h, &pipe->pipe, sizeof pipe->pipe);
+                h = key_mix(h, &o->a, sizeof o->a);
+                h = key_mix(h, &o->vlen, sizeof o->vlen);
+                h = key_mix(h, &it->color, sizeof it->color);
+                if (pipe) h = key_mix(h, &pipe->pipe, sizeof pipe->pipe);
                 if (samp) {
                     const SDL_GPUTextureSamplerBinding *b = (const SDL_GPUTextureSamplerBinding *)(r->arena + samp->a);
-                    for (k = 0; k < samp->b && k < 4; k++) h = fnv(h, &b[k].texture, sizeof b[k].texture);
+                    for (k = 0; k < samp->b && k < 4; k++) h = key_mix(h, &b[k].texture, sizeof b[k].texture);
                 }
                 for (k = 0; k < 16; k++) {
                     uint32_t rel = u->at[k][0] - o->vstart;
-                    h = fnv(h, &u->at[k][1], 12);
-                    if (u->at[k][3] && u->at[k][2] != 0xFF) h = fnv(h, &rel, 4);
+                    h = key_mix(h, &u->at[k][1], 12);
+                    if (u->at[k][3] && u->at[k][2] != 0xFF) h = key_mix(h, &rel, 4);
                 }
                 v = &r->vd[r->nvd++];
                 memset(v, 0, sizeof *v);
@@ -4666,16 +4853,8 @@ static void rec_sets(Rec *r)
     }
 }
 
-static const Rec *s_sort_rec;
-static int s_sort_pass;     /* by which of their keys */
-static int set_cmp(const void *a, const void *b)
-{
-    uint32_t x = *(const uint32_t *)a, y = *(const uint32_t *)b;
-    uint64_t kx = s_sort_rec->sets[x].key[s_sort_pass], ky = s_sort_rec->sets[y].key[s_sort_pass];
-    return kx < ky ? -1 : kx > ky ? 1 : x < y ? -1 : x > y;
-}
-
-static uint32_t *set_order(const Rec *r, uint32_t **keep, size_t *cap, size_t *count)
+/* A frame's keyed sets, in order of their key `pass`. */
+static uint32_t *set_order(const Rec *r, int pass, uint32_t **keep, size_t *cap, size_t *count)
 {
     size_t i, n = 0;
     void *g = rec_grow(*keep, cap, r->nsets + 1, sizeof **keep);
@@ -4683,8 +4862,7 @@ static uint32_t *set_order(const Rec *r, uint32_t **keep, size_t *cap, size_t *c
     *keep = (uint32_t *)g;
     for (i = 0; i < r->nsets; i++)
         if (r->sets[i].keyed) (*keep)[n++] = (uint32_t)i;
-    s_sort_rec = r;
-    qsort(*keep, n, sizeof **keep, set_cmp);
+    if (n && !sort_by_key(*keep, n, &r->sets[0].key[pass], sizeof *r->sets)) return NULL;
     *count = n;
     return *keep;
 }
@@ -4784,9 +4962,12 @@ static void other_place(const float *cur, const float *was, const float *before,
     memset(other, 0, CSET_FLOATS / 4);
     for (k = 0; k < CSET_FLOATS / 4; k++) {
         const float *a = cur + 4 * k, *b = was + 4 * k;
-        int kind = row_place(a);
+        int kind;
         float d = 0, l = 0;
-        if (!reads[k] || !kind || row_place(b) != kind) continue;
+        /* where it was, both steps: no move to judge */
+        if (!reads[k] || (!memcmp(a, b, 16) && (!before || !memcmp(b, before + 4 * k, 16)) && a[3] - a[3] == 0.0f)) continue;
+        kind = row_place(a);
+        if (!kind || row_place(b) != kind) continue;
         for (c = kind == 1 ? 3 : 0; c < (kind == 1 ? 4 : 3); c++) {
             float v = before ? b[c] - before[4 * k + c] : 0.0f, off = a[c] - b[c] - v;
             d += off * off;
@@ -4980,13 +5161,18 @@ static const float *nearest_set(const Rec *r, const Rec *p, size_t ci, const uin
  * street of fronts); left as the new frame has it, they all stood a step ahead of the road. */
 typedef struct { float cur[4], prev[2][4]; int32_t lead[2]; } RowWas;     /* [1]: by sets not blended themselves */
 #define ROWS 16384
+static uint32_t s_rows_used[ROWS], s_rows_n;    /* the entries taken: clearing the whole table took a megabyte a frame */
 static RowWas *row_find(RowWas *rows, const float *cur, int add)
 {
     uint32_t h = (uint32_t)(fnv32x4(cur) >> 48) & (ROWS - 1), n;
     for (n = 0; n < 32; n++, h = (h + 1) & (ROWS - 1)) {
         int used = rows[h].lead[0] || rows[h].lead[1];
         if (!used && !add) return NULL;
-        if (!used) { memcpy(rows[h].cur, cur, 16); return &rows[h]; }
+        if (!used) {
+            memcpy(rows[h].cur, cur, 16);
+            if (s_rows_n < ROWS) s_rows_used[s_rows_n++] = h;
+            return &rows[h];
+        }
         if (!memcmp(rows[h].cur, cur, 16)) return &rows[h];
     }
     return NULL;
@@ -5066,8 +5252,8 @@ static void rows_agree(Rec *r, const Rec *p)
     RowWas *near_[CSET_FLOATS / 4] = { 0 };
     size_t n;
     int e, pass;
-    if (!rows && !(rows = (RowWas *)malloc(ROWS * sizeof *rows))) return;
-    memset(rows, 0, ROWS * sizeof *rows);
+    if (!rows && !(rows = (RowWas *)calloc(ROWS, sizeof *rows))) return;
+    while (s_rows_n) memset(&rows[s_rows_used[--s_rows_n]], 0, sizeof *rows);
     for (n = 0; n < r->nsets; n++) {
         const CSet *c = &r->sets[n];
         const float *cur = (const float *)(r->arena + c->cur);
@@ -5159,9 +5345,8 @@ static void rec_pair(Rec *r, const Rec *p)
     if (!(g = rec_grow(r->adj, &r->adj_cap, r->nsets * CSET_FLOATS, sizeof *r->adj))) return;
     r->adj = (float *)g;
     for (pass = 0; pass < 3; pass++) {
-        s_sort_pass = 0;
-        if (!set_order(r, &co, &co_cap, &cn) || !set_order(p, &po, &po_cap, &pn)) return;
-        if (pass) {                 /* order both by the loose key; the frame before's partners are taken */
+        if (!set_order(r, pass, &co, &co_cap, &cn) || !set_order(p, pass, &po, &po_cap, &pn)) { s_taken = NULL; return; }
+        if (pass) {                 /* by the loose key; the frame before's partners are taken */
             if (!(g = rec_grow(taken, &taken_cap, p->nsets, 1))) return;
             s_taken = taken = (uint8_t *)g;
             memset(s_taken, 0, p->nsets);
@@ -5182,9 +5367,6 @@ static void rec_pair(Rec *r, const Rec *p)
                 }
                 for (e = 0; e < CSET_FLOATS / 4; e++) camera[e] = cnt[e] * 2 > paired;
             }
-            s_sort_pass = pass;
-            s_sort_rec = r; qsort(co, cn, sizeof *co, set_cmp);
-            s_sort_rec = p; qsort(po, pn, sizeof *po, set_cmp);
         }
         ci = pi = 0;
         while (ci < cn && pi < pn) {
@@ -5342,7 +5524,7 @@ void nv2a_sdlgpu_tick_started(double start, double step)
     /* Frames in between take GPU time from the title's own. A step that begins more than a step after it was
      * due is late; the title's clock catches up for at most 133 ms and then drops the time (at 4x scale and
      * MSAA a race made 20-25 steps a second, not 30, and a car took 0.6 s longer to reach 20 m/s). Late for
-     * more than 8 steps running counts: catching up after a hitch (a race starting) is late for at most 4.
+     * more than 267 ms running counts: catching up after a hitch (a race starting) is late for at most 133.
      * While steps are late, frames in between are spaced further apart at once; while not, closer again,
      * slowly. Measured here, at every step: the flips the renderer keeps miss some, and by the gaps between
      * flips or the step clock's own periods a title that has fallen behind looks on time. */
@@ -5350,14 +5532,14 @@ void nv2a_sdlgpu_tick_started(double start, double step)
         static int streak, calm;
         int late;
         streak = now - st > sp ? streak + 1 : 0;
-        late = streak > 8;
+        late = streak * sp > qpf() * 4 / 15;
         if (late) s_interp_room = s_interp_room + 4 > 64 ? 64 : s_interp_room + 4;
         else s_interp_room -= s_interp_room > 12;
         /* Keeping frames costs too (every target the frame draws copied at each flip: 1.8 GB of them at 4x
          * scale). If steps are still late with frames in between as far apart as they go, the title gets the
          * GPU to itself for a while (frames repeat, as with the mod off), then interpolation tries again. */
         s_win_late += late;
-        if (++s_win_flips >= 30) {                /* a second of steps */
+        if (++s_win_flips >= qpf() / sp) {        /* a second of steps */
             if (getenv("RECOMP_INTERP_TRACE"))
                 fprintf(stderr, "[INTERP] window: %d of %d steps late, room %d, flip %.2f ms after its step began, "
                         "frame %.2f ms\n", s_win_late, s_win_flips, s_interp_room,
@@ -5420,14 +5602,6 @@ static int float_jumps(float a, float b)
     return !(fabsf(b - a) <= (fabsf(b) <= 2.0f ? 0.7f : fabsf(b)));
 }
 
-static const Rec *s_vsort_rec;
-static int vd_cmp(const void *a, const void *b)
-{
-    uint32_t x = *(const uint32_t *)a, y = *(const uint32_t *)b;
-    uint64_t kx = s_vsort_rec->vd[x].key, ky = s_vsort_rec->vd[y].key;
-    return kx < ky ? -1 : kx > ky ? 1 : x < y ? -1 : x > y;
-}
-
 static uint32_t *vd_order(const Rec *r, uint32_t **keep, size_t *cap)
 {
     size_t i;
@@ -5435,9 +5609,7 @@ static uint32_t *vd_order(const Rec *r, uint32_t **keep, size_t *cap)
     if (!g) return NULL;
     *keep = (uint32_t *)g;
     for (i = 0; i < r->nvd; i++) (*keep)[i] = (uint32_t)i;
-    s_vsort_rec = r;
-    qsort(*keep, r->nvd, sizeof **keep, vd_cmp);
-    return *keep;
+    return !r->nvd || sort_by_key(*keep, r->nvd, &r->vd[0].key, sizeof *r->vd) ? *keep : NULL;
 }
 
 /* Draws whose vertex bytes change between frames (geometry the title rebuilds each step, such as building
@@ -6699,7 +6871,7 @@ static int interp_budget(int64_t now)
     /* Behind: the next step is due already (catching up after a load). Nothing is presented, as with the mod
      * off: presenting here (a swapchain wait each) held the title's catch-up steps to 45 ms instead of 16, the
      * clock dropped 0.9 s instead of 0.5 at a race start, and the race came out differently. */
-    if (now >= tick + step) return 0;
+    if (now >= tick + step_slack(step)) return 0;
     if (tick != step_of) { step_of = tick; used = 0; }
     /* Over budget after frames in between this step: the last one stays up. Presenting the pair's end frame
      * here moved the shown moment to the pair's end, and at a high frame cap (the budget spent every step) every
@@ -6721,8 +6893,9 @@ static int64_t interp_beat(int64_t real)
 {
     static int refresh;
     static int64_t beat, last;
-    int limit = recomp_frame_limit_from_env();
+    static int limit = -2;
     int64_t step, off, n;
+    if (limit == -2) limit = recomp_frame_limit_from_env();
     if (!refresh) {
         const char *e = getenv("RECOMP_INTERP_REFRESH");
         if (!e || (refresh = atoi(e)) <= 0) refresh = recomp_display_refresh();
@@ -7020,10 +7193,17 @@ void nv2a_d3d_tick(void)
 {
     uint64_t now;
     uint32_t va, pitch;
-    int interp;
+    int interp, polled;
+    static int64_t next_poll;
     if (s_init_state <= 0 && !nv2a_d3d_init())
         return;
-    fbw_sdl_pump();
+    /* The caller spins on this between the title's submissions, and the title waits for the caller: window
+     * events and the scanout below are looked at once a millisecond, not on every pass. */
+    polled = qpc() >= next_poll;
+    if (polled) {
+        next_poll = qpc() + qpf() / 1000;
+        fbw_sdl_pump();
+    }
     interp = SDL_GetAtomicInt(&s_interp_req);
     if (interp || SDL_GetAtomicInt(&s_repeat)) {
         FlipPacing pacing = { SDL_GetAtomicInt(&s_manual_present) != 0, 0 };
@@ -7060,6 +7240,7 @@ void nv2a_d3d_tick(void)
          * the next try waits a frame. */
         s_busy_retry = qpc() + interp_interval();
     }
+    if (!polled) return;
     now = SDL_GetTicks();
     if (now - s_last_present < 16)
         return;

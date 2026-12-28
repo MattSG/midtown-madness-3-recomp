@@ -128,7 +128,8 @@ def configure(config, renderer, cmake, kind, msvc, build_dir="build"):
         gen = ["-G", "Ninja", f"-DCMAKE_BUILD_TYPE={config}"]
     else:
         gen = ["-G", "Unix Makefiles", f"-DCMAKE_BUILD_TYPE={config}"]
-    run([cmake, "-S", ".", "-B", build_dir, *gen, f"-DXBOXRECOMP_RENDERER={renderer}"],
+    run([cmake, "-S", ".", "-B", build_dir, *gen, f"-DXBOXRECOMP_RENDERER={renderer}",
+         f"-DPython3_EXECUTABLE={venv_python()}"],
         "cmake configure", build_env(msvc))
 
 

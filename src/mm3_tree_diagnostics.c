@@ -363,13 +363,19 @@ int mm3_tree_fall_drawing(void)
 
 static void tree_draw_original(void)
 {
-    uint32_t transform = xbox_guest_word_at((uint64_t)g_esp + 24u);
+    uint32_t transform = 0, caller;
     float saved[12];
-    uint32_t caller = tree_word(g_esp);
-    int previous_drawing = s_tree_fall_drawing;
-    int animated = (caller == 0x0015C05Du || caller == 0x0015E4D9u)
-        && tree_fall_transform(xbox_guest_word_at((uint64_t)g_esp + 4u),
-            xbox_guest_word_at((uint64_t)g_esp + 36u), transform, saved);
+    int previous_drawing = s_tree_fall_drawing, animated = 0;
+    /* Every static city piece draws through here: looked at only for the
+     * two tree callers, while a tree is falling. */
+    if (s_tree_fall_deadline) {
+        caller = MEM32(g_esp);
+        if (caller == 0x0015C05Du || caller == 0x0015E4D9u) {
+            transform = MEM32(g_esp + 24u);
+            animated = tree_fall_transform(MEM32(g_esp + 4u),
+                MEM32(g_esp + 36u), transform, saved);
+        }
+    }
     /* The native billboard shortcut rebuilds an upright tree using only the
      * translation. Use the mesh for this draw so it retains the tilted basis.
      * Scope the flag to this call, including nested unrelated prop draws. */

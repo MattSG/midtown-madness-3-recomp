@@ -139,6 +139,7 @@ Visual and gameplay fixes are on by default; cheats and developer features are o
 | Field of view | Adjust the race camera |
 | Console-rate simulation | Keep the game's 30 Hz simulation at any frame rate |
 | Frame interpolation | Smooth motion above 30 fps, about 50 ms of latency (off) |
+| 60 updates a second | Less input delay; physics can differ from the Xbox (off, experimental) |
 | Keyboard driving / Menu mouse | Keyboard and mouse controls |
 | Lamp flare depth | Hide lamp flares behind geometry |
 | Skip intro movies | Skip startup logos and movies |

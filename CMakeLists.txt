@@ -287,6 +287,11 @@ endif()
 
 if(MSVC)
     target_compile_options(${PROJECT_NAME} PRIVATE /bigobj)
+    # The translated code keeps the guest registers in thread-local variables: /GA lets an .exe reach them
+    # without a lookup by module index each time. RelWithDebInfo's defaults (/Ob1, incremental linking)
+    # also cost it inlining and a jump through a thunk per call.
+    target_compile_options(${PROJECT_NAME} PRIVATE "$<$<NOT:$<CONFIG:Debug>>:/GA;/Ob2>")
+    target_link_options(${PROJECT_NAME} PRIVATE "$<$<NOT:$<CONFIG:Debug>>:/INCREMENTAL:NO;/OPT:REF>")
 endif()
 
 add_executable(mm3_launcher_settings_contract EXCLUDE_FROM_ALL
