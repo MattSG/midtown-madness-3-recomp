@@ -54,6 +54,8 @@ const Mm3Mod mm3_mods[MM3_MOD_COUNT] = {
     [MM3_MOD_INTERP] = {"interp", "MM3_MOD_INTERP", "Frame interpolation (experimental)",
         "EXPERIMENTAL: expect visual glitches (lamp glows still step at 30 a second, stray artefacts in crashes) and "
         "heavy GPU use at high resolution or anti-aliasing. Frames between the game's 30 updates a second are drawn with everything part way between its last two positions, so motion is smooth at your frame rate. The picture is one update (33 ms) later; the game itself runs exactly as without it. Needs Console-rate simulation.", 0},
+    [MM3_MOD_FULL_DETAIL_CARS] = {"full_detail_cars", "MM3_MOD_FULL_DETAIL_CARS", "Full-detail cars",
+        "Race opponents and the other cars that share a model with yours use the player's detailed model instead of the simplified one. Everyday traffic has a single model and is unchanged. Off: the Xbox models.", 0},
     [MM3_MOD_PAUSE_HOLD] = {"pause_hold", "MM3_MOD_PAUSE_HOLD", "Hold the race (F2)",
         "F2 holds the whole race still without the pause menu (cars, traffic, police, race clock) and F2 again lets it run; the picture keeps drawing. Another key: MM3_PAUSE_KEY (Win32 virtual key). Not with System Link.", 0},
 };

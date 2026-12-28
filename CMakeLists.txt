@@ -189,6 +189,7 @@ add_executable(${PROJECT_NAME}
     src/mods/damage.c
     src/mods/pause_hold.c
     src/mods/car_lights.c
+    src/mods/full_detail_cars.c
     src/mods/mods_runtime.c
     src/mods/render_commands.c
     src/mods/render_policy.c
