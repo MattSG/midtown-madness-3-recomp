@@ -5970,9 +5970,13 @@ void nv2a_d3d_tick(void)
      * the newest frame between them. Loading screens, which do not flip, still get here. */
     if (SDL_GetAtomicInt(&s_interp_on) && s_rec_act >= 0 && now - s_last_flip < 250)
         return;
-    rec_outside_begin();
     XboxOverlay ovl;
     int movie = xbox_FramebufferOverlay(&ovl);
+    /* A title that asks for its frames (manual present) gets the one kept at its last flip. The surface scanned
+     * out is the one it is drawing the next frame into: shown here, the HUD, glass and trees flickered. */
+    if (SDL_GetAtomicInt(&s_manual_present) && !movie && now - s_last_flip < 250)
+        return;
+    rec_outside_begin();
     int redraw = s_overlay.idle_present && s_overlay.idle_present(
         (uint32_t)now, s_last_flip ? (uint32_t)(now - s_last_flip) : 0, movie);
     if (xbox_FramebufferScanSource(&va, &pitch)) {
