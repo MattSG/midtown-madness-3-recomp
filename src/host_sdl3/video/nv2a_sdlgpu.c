@@ -1848,6 +1848,22 @@ static Surface *surface_find(uint32_t p)
     return best;
 }
 
+/* The title renders the cars' reflections into small square textures (swizzled targets, 256 pixels and
+ * less) that then cover much of the screen. RECOMP_EFFECT_SCALE=1..4 gives them that
+ * many times the detail of the rest, up to 2048 pixels. */
+static float effect_scale(uint32_t size)
+{
+    static float times;
+    float most = 2048.0f / size, scale;
+    if (!times) {
+        const char *e = getenv("RECOMP_EFFECT_SCALE");
+        times = e ? (float)atof(e) : 1.0f;
+        if (!(times >= 1.0f && times <= 4.0f)) times = 1.0f;
+    }
+    scale = s_scale * times;
+    return scale > most && most >= s_scale ? most : scale;
+}
+
 static Surface *surface_get(uint32_t va, uint32_t pitch, uint32_t fmt,
                             uint32_t w, uint32_t h, int swizzled)
 {
@@ -1885,8 +1901,9 @@ static Surface *surface_get(uint32_t va, uint32_t pitch, uint32_t fmt,
     s = victim;
     s->phys = p; s->va = va; s->pitch = pitch; s->bpp = bpp;
     s->w = w; s->h = h; s->color_fmt = fmt; s->swizzled = swizzled;
-    s->sy = s_scale;
-    s->sx = (!swizzled && w == GUEST_W && h == GUEST_H) ? s_scale * widen() : s_scale;
+    s->sy = swizzled ? effect_scale(w > h ? w : h) : s_scale;
+    if (swizzled) s->sx = s->sy;
+    else s->sx = (w == GUEST_W && h == GUEST_H) ? s_scale * widen() : s_scale;
     s->iw = (uint32_t)(w * s->sx + 0.5f);
     s->ih = (uint32_t)(h * s->sy + 0.5f);
     s->tex = make_texture(s->iw, s->ih, 1, 0, SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM, USAGE_TARGET);

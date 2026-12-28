@@ -230,6 +230,8 @@ Rml::Vector<Option> g_options = {
      {{"1", "Xbox"}, {"2", "2x"}, {"3", "3x"}, {"4", "4x"}}},
     {"", "View distance", "How far the city is drawn.", "RECOMP_VIEW_DISTANCE", "2", "",
      {{"1", "Xbox"}, {"2", "2x"}, {"3", "3x"}, {"4", "4x"}}},
+    {"", "Reflection detail", "Resolution of the reflections on cars.", "RECOMP_EFFECT_SCALE", "2", "",
+     {{"1", "Same as the picture"}, {"2", "2x"}, {"4", "4x"}}},
     {"", "Contact occlusion", "Softens the lighting where nearby surfaces meet.", "RECOMP_CONTACT_AO", "0", "",
      {{"0", "Off"}, {"0.28", "Subtle"}, {"0.5", "Strong"}}},
     {"", "Fog start", "Where distant haze begins, as a fraction of city view distance.", "RECOMP_FOG_START", "0", "",
