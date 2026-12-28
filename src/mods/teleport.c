@@ -302,7 +302,7 @@ static DWORD WINAPI prof_run(void *arg)
     DWORD end = GetTickCount() + (DWORD)s_prof_job.seconds * 1000u;
     (void)arg;
     if (!thread) return 0;
-    while (GetTickCount() < end && n < (s_prof_job.render ? MAXS / 4 : MAXS)) {
+    while (GetTickCount() < end && n < (unsigned)(s_prof_job.render ? MAXS / 4 : MAXS)) {
         CONTEXT c;
         memset(&c, 0, sizeof c);
         c.ContextFlags = CONTEXT_FULL;

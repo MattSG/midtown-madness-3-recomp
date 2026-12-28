@@ -74,6 +74,8 @@ void sub_001EEC53_original(void) { g_esp += 60; }
 void sub_0011C742_original(void) { g_esp += 8; }
 void sub_0011CAAC_original(void) { g_esp += 12; }
 void sub_0007CEC3_original(void) { g_esp += 8; }
+void sub_000F3F93_original(void) {}
+void sub_0022888A_original(void) {}
 #include "mods.h"
 int mm3_mod_on(int mod) { (void)mod; return 1; }
 #include "production_widescreen.c"

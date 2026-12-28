@@ -25,6 +25,8 @@ void mm3_hud_set_start(float a, float b, float c, float d) {
 }
 void sub_0025968E_original(void) { g_esp += 24; }
 void sub_001EEC53_original(void) { g_esp += 60; }
+void sub_000F3F93_original(void) {}
+void sub_0022888A_original(void) {}
 #include "mods.h"
 int mm3_mod_on(int mod) { (void)mod; return 1; }
 #include "production_widescreen.c"

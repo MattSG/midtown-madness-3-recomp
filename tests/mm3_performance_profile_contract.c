@@ -44,7 +44,7 @@ int main(void)
     profile("", "2.0", "4", "2", "60");
     profile("unknown", "2.0", "4", "2", "60");
     profile("Balanced", "2.0", "4", "2", "60");
-    profile("quality", "3.0", "8", "2", "60");
+    profile("quality", "3.0", "8", "3", "60");
     profile("LOWPOWER", "1.5", "1", "1", "30");
 
     clear_settings();
