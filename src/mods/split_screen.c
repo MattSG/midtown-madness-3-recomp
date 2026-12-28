@@ -19,6 +19,7 @@ extern void sub_001A6CE3_original(void), sub_001A6875_original(void);
 extern void sub_0011FE40_original(void), sub_0011D808_original(void), sub_0023F09B_original(void), sub_00069807_original(void);
 extern void sub_00120855_original(void), sub_000C5D0D_original(void), sub_00102106_original(void);
 extern void sub_001F34F7_original(void), sub_0011C368_original(void), sub_000C5C27(void);
+extern void sub_001155DD_original(void), sub_00115015_original(void), sub_00115B9E_original(void), sub_00114DA0_original(void);
 extern void sub_000383AC(void), sub_000383BD(void);
 extern void sub_001EB222(void), sub_001F3830(void), sub_001F47E4(void);
 
@@ -341,3 +342,47 @@ static void draw_piece(void (*draw)(void), uint32_t rect, int dial)
 
 void sub_0011D808(void) { draw_piece(sub_0011D808_original, MEM32(g_esp + 16u), 0); }
 void sub_0023F09B(void) { draw_piece(sub_0023F09B_original, MEM32(g_esp + 12u), 1); }
+
+/* Checkpoint's clock, places and counter: one node draws them for the title's two players, so it draws once for
+ * each two. ecx the node, five arguments. */
+static uint32_t s_two;                  /* the two being drawn, counted from 0 */
+void sub_001155DD(void)
+{
+    uint32_t cameras = mm3_split_cameras(), c = g_ecx, esp = g_esp, args[6], i;
+    memcpy(args, (void *)XBOX_PTR(esp), sizeof args);
+    sub_001155DD_original();
+    if (cameras < 3) return;
+    for (i = 2; i < cameras; ++i) exchange(i);
+    memcpy((void *)XBOX_PTR(esp), args, sizeof args);
+    g_ecx = c; g_esp = esp;
+    s_two = 1;
+    sub_001155DD_original();
+    s_two = 0;
+    for (i = 2; i < cameras; ++i) exchange(i);
+}
+
+/* One of its pieces, with its place from the middle of the screen in the fourth of count arguments. The title
+ * keeps them at the left and the right edge, player two's 204 below player one's. */
+static void status_piece(void (*draw)(void), uint32_t count)
+{
+    uint32_t cameras = mm3_split_cameras(), rect = MEM32(g_esp + 16u), player, cell;
+    float x, y;
+    if (cameras < 3) { draw(); return; }
+    x = MEMF(rect) + 320.0f; y = MEMF(rect + 4u) + 240.0f;
+    player = s_two * 2u + (y > 204.0f);
+    if (player >= cameras) { g_esp += 4u + count * 4u; return; }
+    cell = cameras == 3 && player ? player + 1 : player;
+    if (cameras == 4 || player) {
+        s_scale = 0.75f;
+        s_from[0] = x > 320.0f ? 590.0f : 50.0f;
+        s_to[0] = (x > 320.0f ? 300.0f : 20.0f) + (cell & 1u) * 320.0f;
+        s_from[1] = player & 1u ? 204.0f : 0.0f;
+        s_to[1] = cell > 1 ? 240.0f : 0.0f;
+    }
+    draw();
+    s_scale = 1.0f;
+}
+
+void sub_00115015(void) { status_piece(sub_00115015_original, 9); }
+void sub_00115B9E(void) { status_piece(sub_00115B9E_original, 7); }
+void sub_00114DA0(void) { status_piece(sub_00114DA0_original, 6); }
