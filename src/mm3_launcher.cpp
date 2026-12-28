@@ -753,7 +753,7 @@ void add_mod_options()
     static const struct { const char *header; int mods[8]; } groups[] = {
         {"Picture", {MM3_MOD_WIDESCREEN, MM3_MOD_DRAW_DISTANCE, MM3_MOD_SKY, MM3_MOD_FLARE_DEPTH, MM3_MOD_FOV,
                      MM3_MOD_FULL_DETAIL_CARS, -1}},
-        {"Frame rate", {MM3_MOD_FRAMERATE, MM3_MOD_INTERP, -1}},
+        {"Frame rate", {MM3_MOD_FRAMERATE, MM3_MOD_INTERP, MM3_MOD_TICK60, -1}},
         {"Controls", {MM3_MOD_MENU_MOUSE, MM3_MOD_KEYBOARD_DRIVING, -1}},
         {"Gameplay", {MM3_MOD_SKIP_INTRO, MM3_MOD_TIME_LIMITS, MM3_MOD_AI_DIFFICULTY, MM3_MOD_DAMAGE,
                       MM3_MOD_PAUSE_HOLD, -1}},

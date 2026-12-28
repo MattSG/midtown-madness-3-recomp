@@ -583,6 +583,9 @@ static int rec_on(void) { return s_rec_live && !s_rec_pause; }
  * counted towards the decision (rec_end). */
 static int64_t s_interp_off_until;
 static int64_t s_tick_qpc, s_step_qpc;  /* the title's step clock (nv2a_sdlgpu_tick_started) */
+/* How long after its start a step counts as behind: a step, but no less than one at 30 a second. A 60 Hz step
+ * starts a few ms late now and then with nothing to catch up, and stopped the frames in between each time. */
+static int64_t step_slack(int64_t step) { return step > qpf() / 30 ? step : qpf() / 30; }
 static SDL_SpinLock s_tick_lock;
 static int s_interp_backoff = 5, s_win_late, s_win_flips;
 static void rec_data(SDL_GPUCopyPass *cp);
@@ -1407,6 +1410,9 @@ static SDL_GPUSampler *sampler(const NvD3DTexture *t, int levels, int reduce,
 
 static void display_config(int now);
 
+static int surface_copy_later(uint32_t phys, uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint8_t *dst,
+                              uint32_t pitch);
+
 int nv2a_d3d_init(void)
 {
     const char *e;
@@ -1523,6 +1529,7 @@ int nv2a_d3d_init(void)
     if ((e = getenv("RECOMP_ANISO")) != NULL) s_aniso = (uint32_t)atoi(e);
     if (s_aniso < 1) s_aniso = 1;
     if (s_aniso > 16) s_aniso = 16;
+    nv2a_d3d_surface_copy_later = surface_copy_later;
     s_init_state = 1;
     fprintf(stderr, "[SDLGPU] renderer ready: %ux%u internal, display aspect %.3f, %ux AF\n",
             (uint32_t)(GUEST_W * s_scale * widen() + 0.5f), (uint32_t)(GUEST_H * s_scale + 0.5f),
@@ -2120,6 +2127,10 @@ static uint64_t texture_probe(const uint8_t *p, size_t n)
     return (h ^ v) * 0x100000001B3ull;
 }
 
+static unsigned s_later_n;              /* copies queued by surface_copy_later */
+static int later_before(const NvD3DTexture *t);
+static void later_patch(const NvD3DTexture *t, SDL_GPUTexture *v);
+
 static SDL_GPUTexture *texture_get_impl(const NvD3DTexture *t, int *guest_levels)
 {
     TexLayout L;
@@ -2263,7 +2274,9 @@ static SDL_GPUTexture *texture_get_impl(const NvD3DTexture *t, int *guest_levels
 static SDL_GPUTexture *texture_get_with_levels(const NvD3DTexture *t, int *guest_levels)
 {
     int64_t t0 = s_prof_on > 0 ? qpc() : 0;
+    int patch = s_later_n && later_before(t);
     SDL_GPUTexture *v = texture_get_impl(t, guest_levels);
+    if (patch && v) later_patch(t, v);
     if (s_prof_on > 0) s_prof[PROF_TEXTURE] += qpc() - t0;
     return v;
 }
@@ -2882,35 +2895,33 @@ void nv2a_d3d_zpass_clear(void)
 /* A block of a render target in guest pixels (nearest sampling when the host
  * target is scaled), B8G8R8A8 with the alpha kept raw: the 2D engine's blits
  * from a surface the GPU drew into (nv2a_pb_exec.c) read it this way. */
-/* One download buffer for every surface read, grown on demand. Each read waits
- * for its fence before mapping, so the buffer is idle whenever it is reused. */
-static SDL_GPUTransferBuffer *s_read_tb;
-static uint32_t s_read_cap;
+/* A read of a surface's guest pixels: the host pixels it covers, downloaded into tb. */
+typedef struct {
+    SDL_GPUTransferBuffer *tb;
+    uint32_t cap, x, y, w, h, sw, sh, iw, ih, hx0, hy0, bw, bh;
+} SurfRead;
 
-static SDL_GPUTransferBuffer *read_buffer(uint32_t bytes)
+/* The read's download buffer, kept and grown on demand. A read is waited for before its buffer is reused. */
+static int read_buffer(SurfRead *q, uint32_t bytes)
 {
     SDL_GPUTransferBufferCreateInfo ci;
-    if (s_read_tb && bytes <= s_read_cap) return s_read_tb;
-    if (s_read_tb) SDL_ReleaseGPUTransferBuffer(s_dev, s_read_tb);
+    if (q->tb && bytes <= q->cap) return 1;
+    if (q->tb) SDL_ReleaseGPUTransferBuffer(s_dev, q->tb);
     memset(&ci, 0, sizeof ci);
     ci.usage = SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD;
     ci.size = bytes < 64u * 1024u ? 64u * 1024u : bytes;
-    s_read_tb = SDL_CreateGPUTransferBuffer(s_dev, &ci);
-    s_read_cap = s_read_tb ? ci.size : 0;
-    return s_read_tb;
+    q->tb = SDL_CreateGPUTransferBuffer(s_dev, &ci);
+    q->cap = q->tb ? ci.size : 0;
+    return q->tb != NULL;
 }
 
-int nv2a_d3d_surface_read(uint32_t phys, uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t *out)
+static int surf_read_record(SurfRead *q, uint32_t phys, uint32_t x, uint32_t y, uint32_t w, uint32_t h)
 {
     Surface *s;
-    SDL_GPUTransferBuffer *tb;
     SDL_GPUTextureRegion r;
     SDL_GPUTextureTransferInfo info;
-    SDL_GPUFence *fence = NULL;
-    const uint8_t *m;
-    uint32_t hx0, hy0, hx1, hy1, bw, bh, i, j;
-    int ok = 0;
-    if (!s_dev || !out || !w || !h) return 0;
+    uint32_t hx0, hy0, hx1, hy1, bw, bh;
+    if (!s_dev || !w || !h) return 0;
     s = surface_find(phys);
     if (!s || !s->tex || s->bpp != 4 || !s->w || !s->h || x + w > s->w || y + h > s->h || s->clear) return 0;
     hx0 = (uint32_t)((uint64_t)x * s->iw / s->w);
@@ -2921,37 +2932,164 @@ int nv2a_d3d_surface_read(uint32_t phys, uint32_t x, uint32_t y, uint32_t w, uin
     if (hy1 <= hy0) hy1 = hy0 + 1;
     if (hx1 > s->iw || hy1 > s->ih) return 0;
     bw = hx1 - hx0; bh = hy1 - hy0;
-    tb = read_buffer(bw * bh * 4);
-    if (!tb || !copy_begin()) return 0;
+    if (!read_buffer(q, bw * bh * 4) || !copy_begin()) return 0;
     memset(&r, 0, sizeof r);
     memset(&info, 0, sizeof info);
     r.texture = s->tex; r.x = hx0; r.y = hy0; r.w = bw; r.h = bh; r.d = 1;
-    info.transfer_buffer = tb;
+    info.transfer_buffer = q->tb;
     SDL_DownloadFromGPUTexture(s_copy, &r, &info);
     copy_end();
+    q->x = x; q->y = y; q->w = w; q->h = h; q->sw = s->w; q->sh = s->h; q->iw = s->iw; q->ih = s->ih;
+    q->hx0 = hx0; q->hy0 = hy0; q->bw = bw; q->bh = bh;
+    return 1;
+}
+
+/* The downloaded pixels at guest size, once the GPU is done with them. */
+static int surf_read_take(const SurfRead *q, uint8_t *out, uint32_t pitch)
+{
+    const uint8_t *m = (const uint8_t *)SDL_MapGPUTransferBuffer(s_dev, q->tb, false);
+    uint32_t i, j;
+    if (!m) return 0;
+    for (j = 0; j < q->h; j++) {
+        uint32_t hy = (uint32_t)(((uint64_t)(q->y + j) * 2 + 1) * q->ih / ((uint64_t)q->sh * 2));
+        const uint32_t *row;
+        uint32_t *o = (uint32_t *)(out + (size_t)j * pitch);
+        hy = hy < q->hy0 ? 0 : hy - q->hy0;
+        if (hy >= q->bh) hy = q->bh - 1;
+        row = (const uint32_t *)(m + (size_t)hy * q->bw * 4);
+        for (i = 0; i < q->w; i++) {
+            uint32_t hx = (uint32_t)(((uint64_t)(q->x + i) * 2 + 1) * q->iw / ((uint64_t)q->sw * 2));
+            hx = hx < q->hx0 ? 0 : hx - q->hx0;
+            if (hx >= q->bw) hx = q->bw - 1;
+            o[i] = row[hx];
+        }
+    }
+    SDL_UnmapGPUTransferBuffer(s_dev, q->tb);
+    return 1;
+}
+
+int nv2a_d3d_surface_read(uint32_t phys, uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t *out)
+{
+    static SurfRead q;
+    SDL_GPUFence *fence = NULL;
+    if (!out || !surf_read_record(&q, phys, x, y, w, h)) return 0;
     submit(&fence);
     if (fence) {
         wait_for_fence(&fence);
         SDL_ReleaseGPUFence(s_dev, fence);
     }
-    if ((m = (const uint8_t *)SDL_MapGPUTransferBuffer(s_dev, tb, false)) != NULL) {
-        for (j = 0; j < h; j++) {
-            uint32_t hy = (uint32_t)(((uint64_t)(y + j) * 2 + 1) * s->ih / ((uint64_t)s->h * 2));
-            const uint32_t *row;
-            hy = hy < hy0 ? 0 : hy - hy0;
-            if (hy >= bh) hy = bh - 1;
-            row = (const uint32_t *)(m + (size_t)hy * bw * 4);
-            for (i = 0; i < w; i++) {
-                uint32_t hx = (uint32_t)(((uint64_t)(x + i) * 2 + 1) * s->iw / ((uint64_t)s->w * 2));
-                hx = hx < hx0 ? 0 : hx - hx0;
-                if (hx >= bw) hx = bw - 1;
-                out[(size_t)j * w + i] = row[hx];
-            }
+    return surf_read_take(&q, (uint8_t *)out, w * 4);
+}
+
+/* Reads the title made with the 2D engine, finished when the GPU gets there (nv2a_d3d_surface_copy_later):
+ * waiting for a few pixels at the end of a frame meant waiting for the whole frame, 10 ms of every step. */
+static struct { SurfRead q; SDL_GPUFence *fence; uint8_t *dst; uint32_t pitch;
+                SDL_GPUTexture *patch; uint32_t pw, ph; } s_later[4];
+static unsigned s_later_head;
+
+static int later_finish(int wait)
+{
+    while (s_later_n) {
+        unsigned k = s_later_head;
+        if (s_later[k].fence) {
+            if (!wait && !SDL_QueryGPUFence(s_dev, s_later[k].fence)) return 0;
+            wait_for_fence(&s_later[k].fence);
+            SDL_ReleaseGPUFence(s_dev, s_later[k].fence);
+            s_later[k].fence = NULL;
         }
-        SDL_UnmapGPUTransferBuffer(s_dev, tb);
-        ok = 1;
+        surf_read_take(&s_later[k].q, s_later[k].dst, s_later[k].pitch);
+        s_later_head = (k + 1) % 4;
+        s_later_n--;
     }
-    return ok;
+    return 1;
+}
+
+/* All of it, when any queued copy lands in [p, p + bytes). */
+static void later_touch(const uint8_t *p, size_t bytes)
+{
+    unsigned i;
+    for (i = 0; i < s_later_n; i++) {
+        unsigned k = (s_later_head + i) % 4;
+        if (s_later[k].dst < p + bytes && p < s_later[k].dst + (size_t)s_later[k].pitch * s_later[k].q.h) {
+            later_finish(1);
+            return;
+        }
+    }
+}
+
+/* A picture the queued copies land in is patched on the GPU (later_patch), with no wait: 1. The formats that
+ * cannot be are waited for, and texture_get_impl then finds the pixels in guest memory: 0. */
+static int later_before(const NvD3DTexture *t)
+{
+    TexLayout L;
+    const uint8_t *p = guest(t->addr);
+    unsigned i;
+    int hit = 0;
+    if (!tex_layout(t, &L) || !guest_ok(t->addr, L.total)) return 0;
+    for (i = 0; i < s_later_n; i++) {
+        unsigned k = (s_later_head + i) % 4;
+        size_t off = (size_t)(s_later[k].dst - p);
+        if (s_later[k].dst + (size_t)s_later[k].pitch * s_later[k].q.h <= p || s_later[k].dst >= p + L.total) continue;
+        if (L.kind != K_LIN || (t->color != 0x12 && t->color != 0x1E) || s_later[k].dst < p || !s_later[k].patch ||
+            t->pitch != s_later[k].pitch || off % t->pitch / 4 + s_later[k].q.w > t->width ||
+            off / t->pitch + s_later[k].q.h > t->height) {
+            later_finish(1);
+            return 0;
+        }
+        hit = 1;
+    }
+    return hit;
+}
+
+static void later_patch(const NvD3DTexture *t, SDL_GPUTexture *v)
+{
+    const uint8_t *p = guest(t->addr);
+    unsigned i;
+    for (i = 0; i < s_later_n; i++) {
+        unsigned k = (s_later_head + i) % 4;
+        SDL_GPUTextureLocation a, b;
+        size_t off = (size_t)(s_later[k].dst - p);
+        if (s_later[k].dst < p || off >= (size_t)t->pitch * t->height || !copy_begin()) continue;
+        memset(&a, 0, sizeof a);
+        memset(&b, 0, sizeof b);
+        a.texture = s_later[k].patch;
+        b.texture = v; b.x = (uint32_t)(off % t->pitch / 4); b.y = (uint32_t)(off / t->pitch);
+        SDL_CopyGPUTextureToTexture(s_copy, &a, &b, s_later[k].q.w, s_later[k].q.h, 1, false);
+    }
+}
+
+/* The same guest pixels as surf_read_take gives, as a small texture. */
+static void later_make_patch(unsigned k, SDL_GPUTexture *src)
+{
+    const SurfRead *q = &s_later[k].q;
+    SDL_GPUBlitInfo bi;
+    if (!s_later[k].patch || s_later[k].pw < q->w || s_later[k].ph < q->h) {
+        release_texture(&s_later[k].patch);
+        s_later[k].pw = q->w < 64 ? 64 : q->w; s_later[k].ph = q->h < 64 ? 64 : q->h;
+        s_later[k].patch = make_texture(s_later[k].pw, s_later[k].ph, 1, 0, SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM, USAGE_TARGET);
+        if (!s_later[k].patch) return;
+    }
+    memset(&bi, 0, sizeof bi);
+    bi.source.texture = src; bi.source.x = q->hx0; bi.source.y = q->hy0; bi.source.w = q->bw; bi.source.h = q->bh;
+    bi.destination.texture = s_later[k].patch; bi.destination.w = q->w; bi.destination.h = q->h;
+    bi.load_op = SDL_GPU_LOADOP_DONT_CARE;
+    bi.filter = SDL_GPU_FILTER_NEAREST;
+    SDL_BlitGPUTexture(s_cmd, &bi);
+}
+
+static int surface_copy_later(uint32_t phys, uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint8_t *dst, uint32_t pitch)
+{
+    unsigned k;
+    if (!w) { later_touch(dst, pitch); return 1; }
+    if (s_later_n == 4) later_finish(1);
+    k = (s_later_head + s_later_n) % 4;
+    if (!surf_read_record(&s_later[k].q, phys, x, y, w, h)) return 0;
+    later_make_patch(k, surface_find(phys)->tex);
+    submit(&s_later[k].fence);
+    s_later[k].dst = dst;
+    s_later[k].pitch = pitch;
+    s_later_n++;
+    return 1;
 }
 
 uint32_t nv2a_d3d_zpass_read(void)
@@ -3531,6 +3669,8 @@ static int writeback_finish(int wait)
 
 int nv2a_d3d_writeback_busy(void)
 {
+    if (!later_finish(0))
+        return 1;
     if (!s_wb_pending || writeback_finish(0))
         return 0;
     return 1;
@@ -4445,7 +4585,7 @@ static void rec_begin(void)
         tick = s_tick_qpc;
         step = s_step_qpc;
         SDL_UnlockSpinlock(&s_tick_lock);
-        if (s_rec_live && step && qpc() >= tick + 2 * step) s_rec_live = 0;
+        if (s_rec_live && step && qpc() >= tick + 2 * step_slack(step)) s_rec_live = 0;
     }
     {   /* Nor for a second after a hitch (a flip more than 133 ms after the one before: a load). The title is
          * about to catch up, and keeping the first frames of a new scene (every target copied, its draws
@@ -5342,7 +5482,7 @@ void nv2a_sdlgpu_tick_started(double start, double step)
     /* Frames in between take GPU time from the title's own. A step that begins more than a step after it was
      * due is late; the title's clock catches up for at most 133 ms and then drops the time (at 4x scale and
      * MSAA a race made 20-25 steps a second, not 30, and a car took 0.6 s longer to reach 20 m/s). Late for
-     * more than 8 steps running counts: catching up after a hitch (a race starting) is late for at most 4.
+     * more than 267 ms running counts: catching up after a hitch (a race starting) is late for at most 133.
      * While steps are late, frames in between are spaced further apart at once; while not, closer again,
      * slowly. Measured here, at every step: the flips the renderer keeps miss some, and by the gaps between
      * flips or the step clock's own periods a title that has fallen behind looks on time. */
@@ -5350,14 +5490,14 @@ void nv2a_sdlgpu_tick_started(double start, double step)
         static int streak, calm;
         int late;
         streak = now - st > sp ? streak + 1 : 0;
-        late = streak > 8;
+        late = streak * sp > qpf() * 4 / 15;
         if (late) s_interp_room = s_interp_room + 4 > 64 ? 64 : s_interp_room + 4;
         else s_interp_room -= s_interp_room > 12;
         /* Keeping frames costs too (every target the frame draws copied at each flip: 1.8 GB of them at 4x
          * scale). If steps are still late with frames in between as far apart as they go, the title gets the
          * GPU to itself for a while (frames repeat, as with the mod off), then interpolation tries again. */
         s_win_late += late;
-        if (++s_win_flips >= 30) {                /* a second of steps */
+        if (++s_win_flips >= qpf() / sp) {        /* a second of steps */
             if (getenv("RECOMP_INTERP_TRACE"))
                 fprintf(stderr, "[INTERP] window: %d of %d steps late, room %d, flip %.2f ms after its step began, "
                         "frame %.2f ms\n", s_win_late, s_win_flips, s_interp_room,
@@ -6699,7 +6839,7 @@ static int interp_budget(int64_t now)
     /* Behind: the next step is due already (catching up after a load). Nothing is presented, as with the mod
      * off: presenting here (a swapchain wait each) held the title's catch-up steps to 45 ms instead of 16, the
      * clock dropped 0.9 s instead of 0.5 at a race start, and the race came out differently. */
-    if (now >= tick + step) return 0;
+    if (now >= tick + step_slack(step)) return 0;
     if (tick != step_of) { step_of = tick; used = 0; }
     /* Over budget after frames in between this step: the last one stays up. Presenting the pair's end frame
      * here moved the shown moment to the pair's end, and at a high frame cap (the budget spent every step) every
@@ -7020,10 +7160,17 @@ void nv2a_d3d_tick(void)
 {
     uint64_t now;
     uint32_t va, pitch;
-    int interp;
+    int interp, polled;
+    static int64_t next_poll;
     if (s_init_state <= 0 && !nv2a_d3d_init())
         return;
-    fbw_sdl_pump();
+    /* The caller spins on this between the title's submissions, and the title waits for the caller: window
+     * events and the scanout below are looked at once a millisecond, not on every pass. */
+    polled = qpc() >= next_poll;
+    if (polled) {
+        next_poll = qpc() + qpf() / 1000;
+        fbw_sdl_pump();
+    }
     interp = SDL_GetAtomicInt(&s_interp_req);
     if (interp || SDL_GetAtomicInt(&s_repeat)) {
         FlipPacing pacing = { SDL_GetAtomicInt(&s_manual_present) != 0, 0 };
@@ -7060,6 +7207,7 @@ void nv2a_d3d_tick(void)
          * the next try waits a frame. */
         s_busy_retry = qpc() + interp_interval();
     }
+    if (!polled) return;
     now = SDL_GetTicks();
     if (now - s_last_present < 16)
         return;
