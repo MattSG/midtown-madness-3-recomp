@@ -15,6 +15,8 @@ if(NOT TARGET SDL3::SDL3)
         GIT_SHALLOW TRUE
         # D3D12 GPU descriptor-heap overflow (crashes in CopyDescriptorsSimple).
         PATCH_COMMAND "${CMAKE_COMMAND}" "-DPATCH=${CMAKE_CURRENT_LIST_DIR}/sdl3-d3d12-descriptors.patch"
+            -P "${CMAKE_CURRENT_LIST_DIR}/ApplySdlPatch.cmake"
+        COMMAND "${CMAKE_COMMAND}" "-DPATCH=${CMAKE_CURRENT_LIST_DIR}/sdl3-vulkan-timestamps.patch"
             -P "${CMAKE_CURRENT_LIST_DIR}/ApplySdlPatch.cmake")
     FetchContent_MakeAvailable(SDL3)
 endif()

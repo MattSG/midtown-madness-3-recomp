@@ -47,16 +47,19 @@ int main(int argc,char **argv) {
     MEM32(0x351F48)=device; MEM32(0x352E00)=0x10000;
     MEM32(object+12)=camera; MEMF(camera+0x1ED8)=2;
     MEMF(camera+0x1FB0)=1000; MEMF(camera+0x1EE4)=1; MEMF(camera+0x1EF8)=1;
-    for (int room=52;room>=-4;room-=4) {
+    /* The scene record, then the fog record; whichever does not fit starts the buffer again. */
+    for (int room=108;room>=-4;room-=4) {
+        const uint32_t fog=room>=56 && room<104 ? buffer : buffer+56;
         MEM32(device)=buffer; MEM32(device+4)=buffer+room;
         g_esp=stack; g_ecx=object; g_eax=0x12345600; g_edx=0x789; g_ebp=0xABC; g_seh_ebp=0xDEF;
         MEM32(stack+4)=0xFF123456; int before=reserves;
         sub_000F8DCE();
-        assert(reserves-before==(room<48));
+        assert(reserves-before==(room<104));
         assert(g_esp==stack+16 && g_ecx==object && g_edx==0x789 && g_eax==0x12345601);
         assert(g_ebp==0xABC && g_seh_ebp==0xDEF);
-        assert(MEM32(buffer)==MM3_FOG_HEADER && MEM32(buffer+4)==MM3_FOG_TAG);
-        assert(MEM32(device)==buffer+48 && MEM32(buffer+24)==0xFF123456);
+        if (fog!=buffer) assert(MEM32(buffer)==MM3_SCENE_HEADER && MEM32(buffer+4)==MM3_SCENE_TAG);
+        assert(MEM32(fog)==MM3_FOG_HEADER && MEM32(fog+4)==MM3_FOG_TAG);
+        assert(MEM32(device)==fog+48 && MEM32(fog+24)==0xFF123456);
     }
     assert(originals==0); enabled=0; g_esp=stack; sub_000F8DCE();
     assert(originals==1 && g_esp==stack+16);

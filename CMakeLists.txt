@@ -189,6 +189,7 @@ add_executable(${PROJECT_NAME}
     src/mods/damage.c
     src/mods/pause_hold.c
     src/mods/car_lights.c
+    src/mods/full_detail_cars.c
     src/mods/mods_runtime.c
     src/mods/render_commands.c
     src/mods/render_policy.c
@@ -271,6 +272,8 @@ foreach(check teleport dev_tools draw_distance)
 endforeach()
 
 
+target_include_directories(mm3_draw_distance_contract PRIVATE ${XBOXRECOMP_DIR}/src/nv2a)
+
 # GNU linkers only: route recomp_trace_esp through src/recomp_trace_probe.c
 # (an opt-in RECOMP_TRACE_EFD85 diagnostic).
 if(NOT MSVC)
@@ -302,7 +305,7 @@ if(MSVC)
 endif()
 
 # The distance enhancement belongs to this port, including host shaders.
-target_sources(mm3_recomp PRIVATE src/mods/render_fog.c)
+target_sources(mm3_recomp PRIVATE src/mods/render_fog.c src/mods/scene_post.c)
 include(cmake/MM3RenderFog.cmake)
 mm3_render_fog_shaders(mm3_recomp)
 

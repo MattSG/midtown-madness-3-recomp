@@ -165,18 +165,20 @@ int main(int argc, char **argv)
     }
     assert(native_horizon_calls == 1);
     assert(native_fog_calls == 1);
-    assert(MEM32(0x5000) == 0x6000+MM3_FOG_WORDS*4);
-    assert(MEM32(0x6000) == MM3_FOG_HEADER && MEM32(0x6004) == MM3_FOG_TAG);
-    assert(MEMF(0x6008) == 1.f/(16777215.f/759.9f));
-    assert(MEMF(0x600C) == 760 && MEMF(0x6010) == 300 && MEMF(0x6014) == 760*.9f);
-    assert(MEM32(0x6018) == 0xA5A5A5A5 && MEM32(0x601C) == (MM3_FOG_SKY_MASK | MM3_FOG_SKY_FILL | MM3_FOG_SKY_FADE));
-    assert(MEMF(0x6020) == 0 && MEMF(0x6024) == 1 && MEMF(0x6028) == 0 && MEMF(0x602C) == 1.f/.16f);
+#define FOG_AT (0x6000+MM3_SCENE_WORDS*4)      /* the scene's camera and sun come first */
+    assert(MEM32(0x6000) == MM3_SCENE_HEADER && MEM32(0x6004) == MM3_SCENE_TAG);
+    assert(MEM32(0x5000) == FOG_AT+MM3_FOG_WORDS*4);
+    assert(MEM32(FOG_AT) == MM3_FOG_HEADER && MEM32(FOG_AT+0x4) == MM3_FOG_TAG);
+    assert(MEMF(FOG_AT+0x8) == 1.f/(16777215.f/759.9f));
+    assert(MEMF(FOG_AT+0xC) == 760 && MEMF(FOG_AT+0x10) == 300 && MEMF(FOG_AT+0x14) == 760*.9f);
+    assert(MEM32(FOG_AT+0x18) == 0xA5A5A5A5 && MEM32(FOG_AT+0x1C) == (MM3_FOG_SKY_MASK | MM3_FOG_SKY_FILL | MM3_FOG_SKY_FADE));
+    assert(MEMF(FOG_AT+0x20) == 0 && MEMF(FOG_AT+0x24) == 1 && MEMF(FOG_AT+0x28) == 0 && MEMF(FOG_AT+0x2C) == 1.f/.16f);
     /* Tilt and asymmetric projection move/rotate the fade with the camera. */
     MEMF(0x4000+0x1EE4) = 2*MEMF(0x4000+0x1ED8);
     MEMF(0x4000+0x1EF8) = 4*MEMF(0x4000+0x1ED8);
     MEMF(0x4000+0x1F34) = .3f; MEMF(0x4000+0x1F38) = .8f; MEMF(0x4000+0x1F3C) = -.2f;
     MEM32(0x5000) = 0x6000; g_esp = stack; sub_000F8DCE();
-    assert(fabsf(MEMF(0x6020)-.15f) < 1e-6f && fabsf(MEMF(0x6024)-.2f) < 1e-6f && MEMF(0x6028) == -.2f);
+    assert(fabsf(MEMF(FOG_AT+0x20)-.15f) < 1e-6f && fabsf(MEMF(FOG_AT+0x24)-.2f) < 1e-6f && MEMF(FOG_AT+0x28) == -.2f);
     /* Never overwrite the native ring's end when no packet fits. */
     MEM32(0x5000) = 0x6100; g_esp = stack; sub_000F8DCE();
     assert(MEM32(0x5000) == 0x6100 && g_esp == stack+16);

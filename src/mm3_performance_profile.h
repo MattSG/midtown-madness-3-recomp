@@ -10,6 +10,7 @@ typedef struct MM3PerformanceProfile {
     const char *render_scale;
     const char *msaa;
     const char *draw_distance;
+    const char *facade_floors;
     const char *aniso;
     const char *fps_limit;
 } MM3PerformanceProfile;
@@ -29,7 +30,8 @@ static inline int mm3_profile_name_equal(const char *value, const char *name)
 static inline const MM3PerformanceProfile *mm3_performance_profile(const char *name)
 {
     static const MM3PerformanceProfile profiles[] = {
-#define MM3_PROFILE(name, scale, msaa, distance, aniso, fps) {name, scale, msaa, distance, aniso, fps},
+#define MM3_PROFILE(name, scale, msaa, distance, floors, aniso, fps) \
+    {name, scale, msaa, distance, floors, aniso, fps},
 #include "mm3_performance_profiles.def"
 #undef MM3_PROFILE
     };
@@ -56,6 +58,8 @@ static inline const char *mm3_apply_performance_defaults(const char *name)
         return "RECOMP_MSAA";
     if (mm3_performance_default("RECOMP_DRAW_DISTANCE", profile->draw_distance))
         return "RECOMP_DRAW_DISTANCE";
+    if (mm3_performance_default("MM3_FACADE_FLOORS", profile->facade_floors))
+        return "MM3_FACADE_FLOORS";
     if (mm3_performance_default("RECOMP_ANISO", profile->aniso))
         return "RECOMP_ANISO";
     if (mm3_performance_default("RECOMP_FPS_LIMIT", profile->fps_limit))

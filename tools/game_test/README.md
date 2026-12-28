@@ -302,3 +302,32 @@ program, blend, depth, colour mask, textures and their formats). The script bise
 draw limit above they show what each draw does to a pixel's alpha, which the night lighting pass reads as a "glow"
 marker (alpha above 0.75 is left unlit; see `Light/LightApply.psh`). `RECOMP_DRAW_INFO` also prints the draw's
 register-combiner words.
+
+## PresentMon benchmarks on Windows
+
+The benchmark driver runs the same hidden, muted harness scenarios and
+captures only the game PID. Use the official PresentMon 2.x console tool
+with a Windows account allowed to start ETW trace sessions.
+
+```powershell
+python tools/game_test/presentmon.py --presentmon C:/tools/PresentMon.exe --exe build/RelWithDebInfo/mm3_recomp.exe --game-dir game_files --save-template C:/mm3-save-template --output-root build/bench-vulkan --workload day --env RECOMP_SDL_GPU_DRIVER=vulkan --env RECOMP_VULKAN_TIMESTAMPS=1 --env MM3_PERFORMANCE_PROFILE=Quality --env RECOMP_RENDER_SCALE=2 --env RECOMP_D3D_PROFILE=1
+```
+
+`--workload day` measures menus, driving and a fixed Montmartre viewpoint.
+`--workload night` measures menus and a Paris cruise at night.
+For a custom JSON scenario, use `--scenario` and one or more
+`--window NAME:STEP` arguments with zero-based step indexes. Increase
+`--trace-seconds` for longer scenarios.
+
+The run retains `presentmon.csv`, the game logs and `benchmark.json` with
+median, p95 and coverage counts. The optional native Vulkan timestamps use
+the bundled SDL build. They measure graphics-queue command durations,
+summed per game flip, using query results from the normal fence cleanup.
+PresentMon GPU-busy data is separate and can be unavailable for hidden
+swapchains. Use `RECOMP_SDL_GPU_DRIVER=direct3d12` to benchmark D3D12 pacing
+and CPU behavior.
+
+Use `RECOMP_TEXTURE_CACHE_REFERENCE=1` and `RECOMP_VSH_CACHE_REFERENCE=1`
+to repeat their respective draw paths before the cache shortcuts. Keep the
+save, scenario, rendering settings and backend matched. Shader cache
+contents, simulated traffic and cold asset streaming still affect results.

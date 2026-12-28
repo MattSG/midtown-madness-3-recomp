@@ -251,7 +251,7 @@ static void check_textured_bindings(const NvD3DTexture *t)
 {
     unsigned n;
     CHECK(bound[0].texture && bound[0].texture != s_dummy_2d);
-    CHECK(bound[0].sampler == sampler(t, 1, 0, no_pinned_samplers));
+    CHECK(bound[0].sampler == sampler(t, 1, 0, 0, no_pinned_samplers));
     for (n = 1; n < 4; n++) CHECK(bound[n].texture == s_dummy_2d && bound[n].sampler);
     for (n = 4; n < 8; n++) CHECK(bound[n].texture == s_dummy_cube);
     CHECK(bound[8].texture == s_dummy_2d);
@@ -276,6 +276,22 @@ static void test_ps_bindings(void)
         CHECK(pixels[20 * 64 + 20] == expected_texel(3, 5));
         check_textured_bindings(&t);
     }
+    {
+        NvD3DTexture nearest_mip = t;
+        NvD3DTexture linear_mip = t;
+        SDL_GPUSampler *guest_sampler, *quality_sampler;
+        nearest_mip.filter = (2u << 24) | (4u << 16);
+        linear_mip.filter = (2u << 24) | (6u << 16);
+        guest_sampler = sampler(&nearest_mip, 4, 0, 0, no_pinned_samplers);
+        quality_sampler = sampler(&linear_mip, 4, 0, 0, no_pinned_samplers);
+        CHECK(guest_sampler && quality_sampler && guest_sampler != quality_sampler);
+        CHECK(sampler(&nearest_mip, 4, 0, 1, no_pinned_samplers) == quality_sampler);
+        CHECK(sampler(&nearest_mip, 1, 0, 1, no_pinned_samplers) ==
+              sampler(&nearest_mip, 1, 0, 0, no_pinned_samplers));
+        s_world_trilinear = 0;
+        CHECK(sampler(&nearest_mip, 4, 0, 1, no_pinned_samplers) == guest_sampler);
+        s_world_trilinear = 1;
+    }
     /* Table churn: sampler objects bound by a batch are retained by SDL until
      * the batch runs, so a draw after many evictions still binds and samples. */
     {
@@ -283,7 +299,7 @@ static void test_ps_bindings(void)
         for (i = 0; i < 2 * SAMP_SLOTS; i++) {
             NvD3DTexture u = t;
             u.control0 = (i << 6) & 0x3FFFFFC0u;
-            CHECK(sampler(&u, 1, 0, no_pinned_samplers));
+            CHECK(sampler(&u, 1, 0, 0, no_pinned_samplers));
         }
     }
     textured_triangle(&st, 4);
@@ -291,6 +307,165 @@ static void test_ps_bindings(void)
     CHECK(pixels[20 * 64 + 20] == expected_texel(3, 5));
     check_textured_bindings(&t);
     puts("PASS: textured draws bind the texture, sampler and dummy slots exactly across clear, Y16, blit and composite, and after sampler table churn");
+}
+
+static void test_renderer_caches(void)
+{
+    NvD3DTexture texture = {0};
+    SDL_GPUTexture *view;
+    uint32_t pixels[16], data[4] = {0};
+    int levels;
+    size_t ops;
+    texture.addr = 0x30000;
+    texture.width = texture.height = 4;
+    texture.color = 0x06;
+    texture.levels = 1;
+    for (size_t i = 0; i < 16; ++i)
+        ((uint32_t *)guest(texture.addr))[i] = 0xFF112233;
+    view = texture_get_with_levels(&texture, &levels);
+    CHECK(view && levels == 1);
+    CHECK(texture_get_with_levels(&texture, &levels) == view && levels == 1);
+
+    texture.levels = 2;
+    CHECK(texture_get_with_levels(&texture, &levels) != view && levels == 2);
+    texture.levels = 1;
+    for (size_t i = 0; i < 16; ++i)
+        ((uint32_t *)guest(texture.addr))[i] = 0xFF334455;
+    nv2a_d3d_kick();
+    CHECK(texture_get_with_levels(&texture, &levels) == view);
+    gpu_download(view, 4, 4, pixels);
+    CHECK(pixels[0] == 0xFF334455);
+
+    ops = s_b.nops;
+    rec_vsh_uniform(3, data, sizeof data, 1);
+    CHECK(s_b.nops == ops + 1);
+    rec_vsh_uniform(3, data, sizeof data, 1);
+    CHECK(s_b.nops == ops + 1);
+    data[0] = 42;
+    rec_vsh_uniform(3, data, sizeof data, 2);
+    CHECK(s_b.nops == ops + 2);
+    s_cmd_serial++;
+    rec_vsh_uniform(3, data, sizeof data, 2);
+    CHECK(s_b.nops == ops + 3);
+    puts("PASS: texture identity, kick-time content changes and vertex uniform revisions");
+}
+
+static void test_aa_extent(void)
+{
+    NvD3DState st = draw_state();
+    Surface *s;
+    Depth *d;
+    uint32_t gw, gh;
+    st.surface_format = 0x2028;             /* A8R8G8B8, Z24S8, 2x2 samples a pixel */
+    st.color_addr = 0x50000; st.color_pitch = 64 * 4;
+    st.clip_x = st.clip_y = 0;
+    st.clip_w = st.clip_h = 64;             /* samples: 32x32 pixels */
+    CHECK(bind_targets(&st, 0, &s, &d, &gw, &gh));
+    CHECK(s->w == 64 && s->h == 64 && gw == 32 && gh == 32);
+    CHECK(s->w * s->bpp <= s->pitch);
+    {
+        SDL_Rect r = scissor_rect(&st, gw, gh);
+        CHECK(r.x == 0 && r.y == 0 && (uint32_t)r.w == s->iw && (uint32_t)r.h == s->ih);
+    }
+    /* MM3's stencil shadow volumes: 320x240 pixels of 2x2 samples over the 640x480 scene's depth buffer. In
+     * widescreen both must keep the one widened buffer, or the volumes mark a stencil nobody reads. */
+    {
+        float aspect = s_aspect;
+        Depth *scene;
+        s_aspect = 16.0f / 9.0f;
+        st.surface_format = 0x28; st.color_addr = 0x100000; st.zeta_addr = 0x280000;
+        st.color_pitch = st.zeta_pitch = 640 * 4; st.clip_w = 640; st.clip_h = 480;
+        CHECK(bind_targets(&st, 1, &s, &scene, &gw, &gh) && scene && gw == 640);
+        st.surface_format = 0x2128; st.color_addr = st.zeta_addr;
+        CHECK(bind_targets(&st, 1, &s, &d, &gw, &gh) && d == scene && gw == 320 && gh == 240);
+        s_aspect = aspect;
+    }
+    puts("PASS: an anti-aliased target has the size the title gave it");
+}
+
+/* CPU writes to a target reach it: a picture at the next kick, a single pixel by the next frame. */
+static void test_surface_probe(void)
+{
+    NvD3DState st = draw_state();
+    uint32_t *mem = (uint32_t *)guest(st.color_addr), pixels[64 * 64];
+    Surface *s;
+    int i;
+    st.surface_format = 0x28;
+    nv2a_d3d_clear(&st, 0xF0, 0xFF000000, 0, 0, 0, 63, 63);
+    s = surface_find(st.color_addr);
+    CHECK(s && s->shadow);
+    for (i = 0; i <= SURFACE_STEADY_FRAMES; i++) { s_frame++; nv2a_d3d_kick(); surface_sync(s, 0); }
+    CHECK(s->steady == SURFACE_STEADY_FRAMES);
+    for (i = 0; i < 64 * 16; i++) mem[64 * 20 + i] = 0xFF00FF00;
+    nv2a_d3d_kick(); surface_sync(s, 0);
+    read_target(pixels);
+    CHECK(pixels[64 * 25 + 3] == 0xFF00FF00);
+    for (i = 0; i <= SURFACE_STEADY_FRAMES; i++) { s_frame++; nv2a_d3d_kick(); surface_sync(s, 0); }
+    mem[64 * 3 + 7] = 0xFFFF00FF;
+    s_frame++; nv2a_d3d_kick(); surface_sync(s, 0);
+    read_target(pixels);
+    CHECK(pixels[64 * 3 + 7] == 0xFFFF00FF);
+    puts("PASS: CPU writes to a steady target are found");
+}
+
+static void test_texture_probe(void)
+{
+    NvD3DTexture t = {0};
+    SDL_GPUTexture *view;
+    uint32_t *mem = (uint32_t *)guest(0x40000), pixels[64 * 64];
+    int levels, i;
+    t.addr = 0x40000; t.width = t.height = 64; t.color = 0x06; t.levels = 1;
+    for (i = 0; i < 64 * 64; i++) mem[i] = 0xFF101010;
+    view = texture_get_with_levels(&t, &levels);
+    for (i = 0; i <= TEX_STEADY_FRAMES; i++) {
+        s_frame++; nv2a_d3d_kick();
+        CHECK(texture_get_with_levels(&t, &levels) == view);
+    }
+    /* Another picture in the same frame: seen at the next kick. */
+    for (i = 0; i < 64 * 64; i++) mem[i] = 0xFF505050;
+    nv2a_d3d_kick();
+    CHECK(texture_get_with_levels(&t, &levels) == view);
+    gpu_download(view, 64, 64, pixels);
+    CHECK(pixels[5] == 0xFF505050);
+    /* One pixel between the samples: seen by the next frame at the latest. */
+    for (i = 0; i <= TEX_STEADY_FRAMES; i++) {
+        s_frame++; nv2a_d3d_kick();
+        texture_get_with_levels(&t, &levels);
+    }
+    mem[5] = 0xFFABCDEF;
+    s_frame++; nv2a_d3d_kick();
+    texture_get_with_levels(&t, &levels);
+    gpu_download(view, 64, 64, pixels);
+    CHECK(pixels[3] == 0xFFABCDEF);     /* word 5 of a swizzled picture is x 3, y 0 */
+    puts("PASS: steady textures are probed between kicks and hashed whole every frame");
+}
+
+static void test_surface_chain(void)
+{
+    const uint32_t source[] = {0xFF000000, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF};
+    uint32_t pixel = 0;
+    int levels = 1;
+    NvD3DTexture t = {0};
+    SDL_GPUTexture *chain, *readback;
+    Surface *base, *tail;
+    t.addr = 0x20000;
+    t.width = t.height = t.levels = 2;
+    s_scale = 1.5f;
+    base = surface_get(t.addr, 8, 8, 2, 2, 1);
+    tail = surface_get(t.addr + 16, 4, 8, 1, 1, 1);
+    CHECK(base && tail && base->bpp == 4 && tail->bpp == 4);
+    CHECK(base->iw == 3 && tail->iw == 2);
+    CHECK(upload_texture(tail->tex, 0, 0, 2, 2, source, sizeof source));
+    chain = surface_chain(base, &t, &levels);
+    CHECK(chain && levels == 2);
+    readback = make_texture(1, 1, 1, 0, SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM,
+                            SDL_GPU_TEXTUREUSAGE_SAMPLER);
+    CHECK(readback);
+    copy_texture(readback, 0, chain, 1, 1, 1);
+    gpu_download(readback, 1, 1, &pixel);
+    CHECK((pixel >> 24) == 255 && (pixel & 255) >= 190 && (pixel & 255) <= 192);
+    release_texture(&readback);
+    puts("PASS: fractional-scale surface mips use the full source footprint");
 }
 
 static void test_ps_reset(void)
@@ -462,6 +637,7 @@ static void test_host_draw(void)
 
 int main(int argc, char **argv)
 {
+    setvbuf(stdout, NULL, _IONBF, 0);   /* a device still up at exit can take the buffer with it */
     CHECK(argc == 2);
     test_setenv("RECOMP_RENDER_SCALE", "1");
     test_setenv("RECOMP_ANISO", "16");
@@ -483,6 +659,11 @@ int main(int argc, char **argv)
     else if (!strcmp(argv[1], "host_draw")) test_host_draw();
     else if (!strcmp(argv[1], "failures")) test_failures();
     else if (!strcmp(argv[1], "ps_bindings")) test_ps_bindings();
+    else if (!strcmp(argv[1], "renderer_caches")) test_renderer_caches();
+    else if (!strcmp(argv[1], "aa_extent")) test_aa_extent();
+    else if (!strcmp(argv[1], "texture_probe")) test_texture_probe();
+    else if (!strcmp(argv[1], "surface_probe")) test_surface_probe();
+    else if (!strcmp(argv[1], "surface_chain")) test_surface_chain();
     else if (!strcmp(argv[1], "ps_reset")) test_ps_reset();
     else if (!strcmp(argv[1], "overlay_upload")) test_overlay_upload();
     else if (!strcmp(argv[1], "resize")) test_resize();

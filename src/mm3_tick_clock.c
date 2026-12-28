@@ -33,6 +33,7 @@ int mm3_tick_clock_take(Mm3TickClock *c, double now)
     }
     c->next_tick += c->step;
     ++c->ticks;
+    ++c->unshown;
     return 1;
 }
 
@@ -47,5 +48,11 @@ int mm3_tick_clock_present(Mm3TickClock *c, double now)
         c->next_present = now;
     }
     ++c->presents;
+    c->unshown = 0;
     return 1;
+}
+
+int mm3_tick_clock_starved(const Mm3TickClock *c)
+{
+    return c->unshown > 5;
 }

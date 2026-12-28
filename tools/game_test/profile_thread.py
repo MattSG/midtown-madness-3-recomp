@@ -21,7 +21,7 @@ def symbolize(exe, rvas):
     dh.SymLoadModuleEx.argtypes = [w.HANDLE, w.HANDLE, w.LPCSTR, w.LPCSTR, ctypes.c_uint64, w.DWORD, ctypes.c_void_p, w.DWORD]
     dh.SymLoadModuleEx.restype = ctypes.c_uint64
     dh.SymFromAddr.argtypes = [w.HANDLE, ctypes.c_uint64, ctypes.POINTER(ctypes.c_uint64), ctypes.c_void_p]
-    dh.SymSetOptions(0x2 | 0x4 | 0x10000000)
+    dh.SymSetOptions(0x2 | 0x10)
     proc = ctypes.windll.kernel32.GetCurrentProcess()
     base = 0x140000000
 

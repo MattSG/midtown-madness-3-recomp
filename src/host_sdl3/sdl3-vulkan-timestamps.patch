@@ -1,0 +1,130 @@
+--- a/src/gpu/vulkan/SDL_gpu_vulkan.c
++++ b/src/gpu/vulkan/SDL_gpu_vulkan.c
+@@ -943,6 +943,9 @@
+     VulkanRenderer *renderer;
+ 
+     VkCommandBuffer commandBuffer;
++    VkQueryPool mm3TimestampPool;
++    Uint64 mm3TimestampMask, mm3SubmitCounter;
++    bool mm3TimingAttempted;
+     VulkanCommandPool *commandPool;
+ 
+     VulkanPresentData *presentDatas;
+@@ -3201,6 +3204,9 @@
+     for (i = 0; i < commandPool->inactiveCommandBufferCount; i += 1) {
+         commandBuffer = commandPool->inactiveCommandBuffers[i];
+ 
++        if (commandBuffer->mm3TimestampPool) {
++            renderer->vkDestroyQueryPool(renderer->logicalDevice, commandBuffer->mm3TimestampPool, NULL);
++        }
+         SDL_free(commandBuffer->presentDatas);
+         SDL_free(commandBuffer->waitSemaphores);
+         SDL_free(commandBuffer->signalSemaphores);
+@@ -9479,6 +9485,10 @@
+     CHECK_VULKAN_ERROR_AND_RETURN(vulkanResult, vkAllocateCommandBuffers, false);
+ 
+     commandBuffer = SDL_malloc(sizeof(VulkanCommandBuffer));
++    commandBuffer->mm3TimestampPool = VK_NULL_HANDLE;
++    commandBuffer->mm3TimestampMask = 0;
++    commandBuffer->mm3SubmitCounter = 0;
++    commandBuffer->mm3TimingAttempted = false;
+     commandBuffer->renderer = renderer;
+     commandBuffer->commandPool = vulkanCommandPool;
+     commandBuffer->commandBuffer = commandBufferHandle;
+@@ -9669,6 +9679,42 @@
+     commandPool->inactiveCommandBufferCount -= 1;
+ 
+     return commandBuffer;
++}
++
++/* Profiling only. Read command timestamps once the normal fence cleanup
++ * knows that the submission has finished. */
++static void MM3_VULKAN_BeginTiming(VulkanRenderer *renderer, VulkanCommandBuffer *buffer)
++{
++    if (!buffer->mm3TimingAttempted) {
++        const char *setting = SDL_getenv("RECOMP_VULKAN_TIMESTAMPS");
++        buffer->mm3TimingAttempted = true;
++        if (setting && SDL_strcmp(setting, "1") == 0) {
++            Uint32 count = 0;
++            renderer->vkGetPhysicalDeviceQueueFamilyProperties(renderer->physicalDevice, &count, NULL);
++            VkQueueFamilyProperties *families = SDL_calloc(count, sizeof(*families));
++            if (families) {
++                renderer->vkGetPhysicalDeviceQueueFamilyProperties(renderer->physicalDevice, &count, families);
++                Uint32 bits = renderer->queueFamilyIndex < count ? families[renderer->queueFamilyIndex].timestampValidBits : 0;
++                SDL_free(families);
++                if (bits && bits <= 64) {
++                    VkQueryPoolCreateInfo info = {0};
++                    info.sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO;
++                    info.queryType = VK_QUERY_TYPE_TIMESTAMP;
++                    info.queryCount = 2;
++                    buffer->mm3TimestampMask = bits < 64 ? (((Uint64)1 << bits) - 1) : SDL_MAX_UINT64;
++                    if (renderer->vkCreateQueryPool(renderer->logicalDevice, &info, NULL, &buffer->mm3TimestampPool) != VK_SUCCESS) {
++                        buffer->mm3TimestampPool = VK_NULL_HANDLE;
++                        SDL_LogWarn(SDL_LOG_CATEGORY_GPU, "MM3 could not allocate Vulkan timestamps");
++                    }
++                }
++            }
++        }
++    }
++    if (buffer->mm3TimestampPool) {
++        renderer->vkCmdResetQueryPool(buffer->commandBuffer, buffer->mm3TimestampPool, 0, 2);
++        renderer->vkCmdWriteTimestamp(buffer->commandBuffer, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
++                                      buffer->mm3TimestampPool, 0);
++    }
+ }
+ 
+ static SDL_GPUCommandBuffer *VULKAN_AcquireCommandBuffer(
+@@ -9777,6 +9823,7 @@
+         return NULL;
+     }
+ 
++    MM3_VULKAN_BeginTiming(renderer, commandBuffer);
+     return (SDL_GPUCommandBuffer *)commandBuffer;
+ }
+ 
+@@ -10595,6 +10642,18 @@
+     VulkanCommandBuffer *commandBuffer,
+     bool cancel)
+ {
++    if (!cancel && commandBuffer->mm3SubmitCounter) {
++        Uint64 ticks[2];
++        if (renderer->vkGetQueryPoolResults(renderer->logicalDevice, commandBuffer->mm3TimestampPool,
++                0, 2, sizeof(ticks), ticks, sizeof(ticks[0]), VK_QUERY_RESULT_64_BIT) == VK_SUCCESS) {
++            Uint64 duration = (ticks[1] - ticks[0]) & commandBuffer->mm3TimestampMask;
++            SDL_LogWarn(SDL_LOG_CATEGORY_GPU, "[MM3_GPU_TIMING] %.3f %.5f",
++                commandBuffer->mm3SubmitCounter * 1000.0 / SDL_GetPerformanceFrequency(),
++                duration * (double)renderer->physicalDeviceProperties.properties.limits.timestampPeriod / 1000000.0);
++        }
++    }
++    commandBuffer->mm3SubmitCounter = 0;
++
+     if (commandBuffer->autoReleaseFence) {
+         VULKAN_ReleaseFence(
+             (SDL_GPURenderer *)renderer,
+@@ -10858,6 +10917,12 @@
+         {
+             SDL_LogError(SDL_LOG_CATEGORY_GPU, "%s", "Failed to defragment memory, likely OOM!");
+         }
++    }
++
++    if (vulkanCommandBuffer->mm3TimestampPool) {
++        renderer->vkCmdWriteTimestamp(vulkanCommandBuffer->commandBuffer, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
++                                      vulkanCommandBuffer->mm3TimestampPool, 1);
++        vulkanCommandBuffer->mm3SubmitCounter = SDL_GetPerformanceCounter();
+     }
+ 
+     if (!VULKAN_INTERNAL_EndCommandBuffer(renderer, vulkanCommandBuffer)) {
+--- a/src/gpu/vulkan/SDL_gpu_vulkan_vkfuncs.h
++++ b/src/gpu/vulkan/SDL_gpu_vulkan_vkfuncs.h
+@@ -163,6 +163,11 @@
+ VULKAN_DEVICE_FUNCTION(vkUnmapMemory)
+ VULKAN_DEVICE_FUNCTION(vkUpdateDescriptorSets)
+ VULKAN_DEVICE_FUNCTION(vkWaitForFences)
++VULKAN_DEVICE_FUNCTION(vkCreateQueryPool)
++VULKAN_DEVICE_FUNCTION(vkDestroyQueryPool)
++VULKAN_DEVICE_FUNCTION(vkCmdResetQueryPool)
++VULKAN_DEVICE_FUNCTION(vkCmdWriteTimestamp)
++VULKAN_DEVICE_FUNCTION(vkGetQueryPoolResults)
+ 
+ // VK_KHR_swapchain
+ VULKAN_DEVICE_FUNCTION(vkAcquireNextImageKHR)
