@@ -47,7 +47,8 @@ static SDL_GPUGraphicsPipeline *s_pipe[SHADERS];
 static SDL_GPUSampler *s_nearest, *s_linear;
 static int s_failed;
 typedef struct { SDL_GPUTexture *tex; uint32_t w, h; SDL_GPUTextureFormat format; } Image;
-static Image s_light, s_light2, s_shafts, s_bloom[BLOOM_LEVELS], s_full;
+/* A set for each thread that draws the pass: the title's frame and one in between are recorded at the same time. */
+static _Thread_local Image s_light, s_light2, s_shafts, s_bloom[BLOOM_LEVELS], s_full;
 
 static int shader(SDL_GPUDevice *device, int id)
 {

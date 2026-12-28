@@ -90,8 +90,10 @@ extern ptrdiff_t xbox_GetMemoryOffset(void);
 static SDL_GPUDevice *s_dev;
 static SDL_Window *s_window;
 static int s_init_state;               /* 0 untried, 1 ok, -1 failed */
-static SDL_GPUCommandBuffer *s_cmd;
-static uint32_t s_cmd_serial = 1;      /* bumped per command buffer */
+/* What records commands is per thread (_Thread_local): the drawing thread records the title's frame while the image
+ * thread (show_run) records a frame in between, each into a command buffer of its own. */
+static _Thread_local SDL_GPUCommandBuffer *s_cmd;
+static _Thread_local uint32_t s_cmd_serial = 1;      /* bumped per command buffer */
 
 static int64_t qpc(void) { return (int64_t)SDL_GetPerformanceCounter(); }
 static int64_t qpf(void) { return (int64_t)SDL_GetPerformanceFrequency(); }
@@ -424,8 +426,8 @@ static SDL_GPUCommandBuffer *cmd(void)
 #define UPLOAD_BYTES (64u << 20)
 static SDL_GPUBuffer *s_vbuf, *s_ibuf;
 static SDL_GPUTransferBuffer *s_vtb, *s_itb, *s_utb;
-static uint8_t *s_vmap, *s_imap;
-static uint32_t s_vpos, s_ipos, s_upos;
+static _Thread_local uint8_t *s_vmap, *s_imap;
+static _Thread_local uint32_t s_vpos, s_ipos, s_upos;
 static uint32_t s_vcmd, s_icmd, s_ucmd;     /* command buffer each was last cycled for */
 
 static uint8_t *ring_reserve(SDL_GPUTransferBuffer *tb, uint8_t **map, uint32_t *pos,
@@ -465,7 +467,7 @@ typedef struct {
     uint32_t v0, v1, i0, i1;         /* vertex/index bytes this batch wrote */
     int open;
 } Batch;
-static Batch s_b;
+static _Thread_local Batch s_b;
 
 static void *arena_push(const void *data, size_t bytes, uint32_t *offset)
 {
@@ -505,9 +507,9 @@ static Op *op_add(OpKind kind)
  * SDL keeps pushed data for the command buffer, so equal data is not pushed
  * again. */
 #define UNI_SLOTS 4
-static uint8_t *s_last_uni[2][UNI_SLOTS];
-static uint32_t s_last_uni_len[2][UNI_SLOTS], s_last_uni_cap[2][UNI_SLOTS];
-static uint32_t s_last_uni_cmd;
+static _Thread_local uint8_t *s_last_uni[2][UNI_SLOTS];
+static _Thread_local uint32_t s_last_uni_len[2][UNI_SLOTS], s_last_uni_cap[2][UNI_SLOTS];
+static _Thread_local uint32_t s_last_uni_cmd;
 static int s_vsh_cache_reference;
 
 static int rec_uniform(int fragment, uint32_t slot, const void *data, uint32_t bytes)
@@ -575,7 +577,9 @@ static void copy_end(void);
 /* Frame interpolation's record of the frame being drawn (see the end of this
  * file): every batch, texture copy and mip generation, in order. */
 static SDL_AtomicInt s_interp_on;
-static int s_rec_live, s_rec_pause;
+static int s_rec_live;
+static _Thread_local int s_rec_pause;     /* always set on the image thread */
+static _Thread_local int s_show_thread;   /* this is the image thread (show_run) */
 static int64_t s_rec_begun;     /* when the frame being kept began (rec_begin) */
 /* RECOMP_INTERP_TRACE: textures and buffers the mod makes during play, with the time (ms) and what for. */
 #define INTERP_ALLOC(what) do { if (getenv("RECOMP_INTERP_TRACE")) fprintf(stderr, "[INTERP_ALLOC] %.1f %s\n", \
@@ -785,7 +789,7 @@ static void submit(SDL_GPUFence **fence)
 
 /* --------------------------------------------------------- copy passes */
 
-static SDL_GPUCopyPass *s_copy;
+static _Thread_local SDL_GPUCopyPass *s_copy;
 
 /* A copy pass in order after everything recorded so far. */
 static SDL_GPUCopyPass *copy_begin(void)
@@ -998,8 +1002,8 @@ static SDL_GPUTexture *make_volume(uint32_t w, uint32_t h, uint32_t d, uint32_t 
 }
 
 /* Textures released while a batch may still name them wait for its end. */
-static SDL_GPUTexture **s_graveyard;
-static size_t s_graveyard_n, s_graveyard_cap;
+static _Thread_local SDL_GPUTexture **s_graveyard;
+static _Thread_local size_t s_graveyard_n, s_graveyard_cap;
 
 static void release_texture(SDL_GPUTexture **t)
 {
@@ -1022,8 +1026,8 @@ static void release_texture(SDL_GPUTexture **t)
 /* Samplers evicted from a full cache. The draw being set up may already hold
  * the evicted one (looked up earlier in the same setup_pipeline call), so it
  * lives until the batch that records that draw has been replayed. */
-static SDL_GPUSampler **s_samp_graveyard;
-static size_t s_samp_graveyard_n, s_samp_graveyard_cap;
+static _Thread_local SDL_GPUSampler **s_samp_graveyard;
+static _Thread_local size_t s_samp_graveyard_n, s_samp_graveyard_cap;
 
 static void graveyard_empty(void)
 {
@@ -1840,8 +1844,8 @@ typedef struct {
 #define MAX_DEPTHS 16
 static Surface s_surf[MAX_SURFACES];
 static Depth s_depth[MAX_DEPTHS];
-static Surface *s_cur_rt;
-static Depth *s_cur_ds;
+static _Thread_local Surface *s_cur_rt;
+static _Thread_local Depth *s_cur_ds;
 static uint32_t s_aa_x = 1, s_aa_y = 1;
 
 #define USAGE_TARGET (SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER)
@@ -2770,7 +2774,7 @@ typedef struct {
 } PSBorder;
 
 /* The dynamic state setup_pipeline chose, for the draw that follows it. */
-static struct {
+static _Thread_local struct {
     SDL_GPUViewport vp;
     SDL_Rect sc;
     SDL_FColor blend;
@@ -4065,6 +4069,8 @@ static void capture_image(SDL_GPUTexture *tex, uint32_t w, uint32_t h)
     remaining--;
 }
 
+static SDL_GPUGraphicsPipeline *s_present_pipe;
+
 /* Draw surface s (with the overlay in *pc) into a w x h target, letterboxed
  * to the display aspect when asked. */
 static void composite(SDL_GPUTexture *dst, uint32_t w, uint32_t h, Surface *s,
@@ -4104,7 +4110,9 @@ static void composite(SDL_GPUTexture *dst, uint32_t w, uint32_t h, Surface *s,
         pc->ovl_in[3] = (float)s->w * 0.5f;
     }
     pipe_key_plain(&k, SH_PRESENT_VS, SH_PRESENT_PS, FMT_BGRA8, SDL_GPU_PRIMITIVETYPE_TRIANGLESTRIP);
-    if (!(p = pipeline(&k))) return;
+    /* Outside the pipeline cache, which only the drawing thread may use. */
+    if (!s_present_pipe && !(s_present_pipe = pipe_build(&k, s_shader[k.ps]))) { fail("present pipeline"); return; }
+    p = s_present_pipe;
     target(dst, &clear, NULL, NULL);
     s_b.clear_color.a = 1.0f;          /* black */
     if (!(o = op_add(OP_PIPE))) return;
@@ -4381,8 +4389,8 @@ static int keep_surface(Surface *s)
     if (!s)
         return 0;
     memset(&pc, 0, sizeof pc);
-    prepare_overlay(&pc);
-    if (getenv("RECOMP_CAPTURE_SURFACE")) {
+    if (!s_show_thread) prepare_overlay(&pc);
+    if (getenv("RECOMP_CAPTURE_SURFACE") && !(s_show_thread && (!s_cap_tex || s_cap_w != s->iw || s_cap_h != s->ih))) {
         if (!s_cap_tex || s_cap_w != s->iw || s_cap_h != s->ih) {
             release_texture(&s_cap_tex);
             s_cap_tex = make_texture(s->iw, s->ih, 1, 0, SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM, USAGE_TARGET);
@@ -4398,6 +4406,7 @@ static int keep_surface(Surface *s)
         return 0;
     }
     if (!s_kept || s_kept_w != w || s_kept_h != h) {
+        if (s_show_thread) return 0;    /* only the drawing thread makes textures: the next flip does */
         release_texture(&s_kept);
         s_kept = make_texture(w, h, 1, 0, SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM, USAGE_TARGET);
         s_kept_w = w; s_kept_h = h;
@@ -4639,14 +4648,35 @@ static void *rec_grow(void *p, size_t *cap, size_t need, size_t elem)
     return n;
 }
 
+/* Images in between have a thread of their own (show_run): made on the drawing thread, they took a third of its time,
+ * and the title's steps waited for it. s_show_lock guards all the two share: the kept frames, stand-ins and snapshots,
+ * the last image, the window's. The drawing thread holds it for a flip and to show anything itself, the image thread
+ * for one image, submitted before it lets go: what a flip then overwrites comes after it on the GPU too. */
+static SDL_Mutex *s_show_lock;          /* recursive; NULL: no image thread */
+static SDL_AtomicInt s_show_want;       /* the drawing thread is waiting for it: no new image first */
+static SDL_AtomicInt s_movie;           /* a movie is on screen, as the drawing thread last saw */
+static SDL_AtomicInt s_host_ui;         /* the host's own UI is open: the drawing thread, the window's, shows the images */
+
+static void show_lock(void)
+{
+    if (!s_show_lock) return;
+    SDL_SetAtomicInt(&s_show_want, 1);
+    SDL_LockMutex(s_show_lock);
+    SDL_SetAtomicInt(&s_show_want, 0);
+}
+
+static void show_unlock(void) { if (s_show_lock) SDL_UnlockMutex(s_show_lock); }
+
 static void rec_invalidate(void)
 {
     int i;
+    if (!s_show_thread) show_lock();
     match_take(1);
     SDL_SetAtomicInt(&s_self_paced, 0);
     for (i = 0; i < REC_N; i++) s_rec[i].valid = 0;
     s_rec[s_rec_w].bad = 1;
     s_rec_last = s_rec_act = s_rec_pend = -1;
+    if (!s_show_thread) show_unlock();
 }
 
 /* Room for a draw's vertex bytes in the kept frame's CPU copy; NULL if there is none. */
@@ -6751,7 +6781,7 @@ static void rec_end(const Surface *final)
  * title's target as the frame left it. The title starts drawing its next frame into its own targets as soon
  * as its next step begins, so a replay reads the snapshot, never the target, and frames can be made at any
  * time. Depth buffers get no snapshot: a replay clears the stand-in where it first uses one. */
-typedef struct { SDL_GPUTexture *real, *tex, *snap[REC_N]; uint32_t written; } Scratch;
+typedef struct { SDL_GPUTexture *real, *tex, *snap[REC_N]; uint32_t written; SDL_GPUTextureCreateInfo ci; } Scratch;
 static Scratch s_scratch[128];
 static int s_scratch_n;
 static uint32_t s_replay = 1;
@@ -6804,16 +6834,23 @@ static int is_depth(const TexDesc *d)
     return (d->ci.usage & SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET) != 0;
 }
 
-static Scratch *scratch_get(SDL_GPUTexture *real)
+static Scratch *scratch_find(const SDL_GPUTexture *real)
 {
-    const TexDesc *d;
-    Scratch *sc;
     int i;
     for (i = 0; i < s_scratch_n; i++)
         if (s_scratch[i].real == real) return &s_scratch[i];
+    return NULL;
+}
+
+static Scratch *scratch_get(SDL_GPUTexture *real)
+{
+    const TexDesc *d;
+    Scratch *sc = scratch_find(real);
+    if (sc) return sc;
     if (s_scratch_n == (int)SDL_arraysize(s_scratch) || !(d = texdesc_find(real))) return NULL;
     sc = &s_scratch[s_scratch_n];
     memset(sc, 0, sizeof *sc);
+    sc->ci = d->ci;
     if ((sc->tex = spare_take(&d->ci)) != NULL) {
         int k;
         for (k = 0; k < REC_N; k++) sc->snap[k] = spare_take(&d->ci);
@@ -6879,13 +6916,13 @@ static SDL_GPUTexture *scratch_view(SDL_GPUTexture *real)
     return real;
 }
 
-static void copy_levels(SDL_GPUCopyPass *cp, SDL_GPUTexture *from, SDL_GPUTexture *to, const TexDesc *d)
+static void copy_levels(SDL_GPUCopyPass *cp, SDL_GPUTexture *from, SDL_GPUTexture *to, const SDL_GPUTextureCreateInfo *ci)
 {
-    uint32_t l, f, faces = d->ci.type == SDL_GPU_TEXTURETYPE_CUBE ? 6 : 1;
-    for (l = 0; l < d->ci.num_levels; l++)
+    uint32_t l, f, faces = ci->type == SDL_GPU_TEXTURETYPE_CUBE ? 6 : 1;
+    for (l = 0; l < ci->num_levels; l++)
         for (f = 0; f < faces; f++) {
             SDL_GPUTextureLocation a, b;
-            uint32_t w = d->ci.width >> l, h = d->ci.height >> l;
+            uint32_t w = ci->width >> l, h = ci->height >> l;
             memset(&a, 0, sizeof a);
             memset(&b, 0, sizeof b);
             a.texture = from; a.mip_level = l; a.layer = f;
@@ -6897,11 +6934,10 @@ static void copy_levels(SDL_GPUCopyPass *cp, SDL_GPUTexture *from, SDL_GPUTextur
 /* A stand-in about to be drawn over without a clear starts as the frame left the title's target. */
 static void scratch_seed(SDL_GPUCommandBuffer *c, Scratch *sc)
 {
-    const TexDesc *d = texdesc_find(sc->real);
     SDL_GPUCopyPass *cp;
-    if (!d || !sc->snap[s_view_slot]) return;
+    if (!sc->snap[s_view_slot]) return;
     cp = SDL_BeginGPUCopyPass(c);
-    copy_levels(cp, sc->snap[s_view_slot], sc->tex, d);
+    copy_levels(cp, sc->snap[s_view_slot], sc->tex, &sc->ci);
     SDL_EndGPUCopyPass(cp);
 }
 
@@ -6920,7 +6956,7 @@ static int snap_one(SDL_GPUCopyPass *cp, SDL_GPUTexture *real, int slot)
         }
         INTERP_ALLOC("snapshot");
     }
-    copy_levels(cp, real, sc->snap[slot], d);
+    copy_levels(cp, real, sc->snap[slot], &sc->ci);
     sc->written = 0xFFFFFFFFu;      /* this flip's snapshot is taken */
     return 1;
 }
@@ -6937,6 +6973,9 @@ static void rec_snapshot(Rec *r, int slot)
     for (i = 0; i < (size_t)s_scratch_n; i++) s_scratch[i].written = 0;
     for (n = 0; n < r->nitems && ok; n++) {
         const RecItem *it = &r->items[n];
+        /* What the replays draw into is made here: they may run on the image thread, which makes no textures. */
+        if (it->kind == R_PASS && it->depth) ok &= scratch_get(it->depth) != NULL;
+        if (it->kind == R_COPY || it->kind == R_MIP_BLIT) ok &= scratch_get(it->color) != NULL;
         ok &= snap_one(cp, it->kind == R_HOST ? (SDL_GPUTexture *)it->ht.colour : it->color, slot);
         if (it->kind == R_COPY || it->kind == R_MIP_BLIT) ok &= snap_one(cp, it->depth, slot);
         if (it->kind != R_PASS) continue;
@@ -6976,7 +7015,7 @@ static int rec_replay(Rec *r, float t)
     for (n = 0; n < r->nitems; n++) {
         RecItem *it = &r->items[n];
         if (it->kind == R_COPY) {
-            Scratch *d = scratch_get(it->color);
+            Scratch *d = scratch_find(it->color);
             SDL_GPUTextureLocation a, b;
             SDL_GPUCopyPass *cp;
             if (!d) { REPLAY_FAIL("copy-dst"); return 0; }
@@ -6989,7 +7028,7 @@ static int rec_replay(Rec *r, float t)
             SDL_CopyGPUTextureToTexture(cp, &a, &b, it->w, it->h, 1, false);
             SDL_EndGPUCopyPass(cp);
         } else if (it->kind == R_MIP_BLIT) {
-            Scratch *d = scratch_get(it->color);
+            Scratch *d = scratch_find(it->color);
             SDL_GPUBlitInfo blit = {0};
             if (!d) { REPLAY_FAIL("mip-blit-dst"); return 0; }
             if (d->written != s_replay) { scratch_seed(c, d); d->written = s_replay; }
@@ -7000,10 +7039,10 @@ static int rec_replay(Rec *r, float t)
             blit.filter = SDL_GPU_FILTER_LINEAR;
             SDL_BlitGPUTexture(c, &blit);
         } else if (it->kind == R_MIPS) {
-            Scratch *m = scratch_get(it->color);
+            Scratch *m = scratch_find(it->color);
             if (m && m->written == s_replay) SDL_GenerateMipmapsForGPUTexture(c, m->tex);
         } else if (it->kind == R_HOST) {
-            Scratch *col = scratch_get((SDL_GPUTexture *)it->ht.colour);
+            Scratch *col = scratch_find((SDL_GPUTexture *)it->ht.colour);
             NvHostTarget ht = it->ht;
             if (!col) { REPLAY_FAIL("host-dst"); return 0; }
             if (col->written != s_replay) { scratch_seed(c, col); col->written = s_replay; }
@@ -7012,8 +7051,8 @@ static int rec_replay(Rec *r, float t)
             ht.depth = scratch_view((SDL_GPUTexture *)it->ht.depth);
             it->draw(&ht, r->arena + it->user);
         } else {
-            Scratch *sc = it->color ? scratch_get(it->color) : NULL;
-            Scratch *sd = it->depth ? scratch_get(it->depth) : NULL;
+            Scratch *sc = it->color ? scratch_find(it->color) : NULL;
+            Scratch *sd = it->depth ? scratch_find(it->depth) : NULL;
             SDL_GPUColorTargetInfo ct;
             SDL_GPUDepthStencilTargetInfo dt;
             SDL_GPURenderPass *rp;
@@ -7137,11 +7176,9 @@ static void interp_trace(const Rec *r, float t, int64_t cost, int shown)
         double mb = 0;
         int i, k;
         for (i = 0; i < s_scratch_n; i++) {
-            const TexDesc *d = texdesc_find(s_scratch[i].real);
-            double one;
-            if (!d) continue;
-            one = (double)d->ci.width * d->ci.height * d->ci.layer_count_or_depth *
-                  (d->ci.format == SDL_GPU_TEXTUREFORMAT_R16G16B16A16_UNORM ? 8 : 4) * 1.34 / 1048576.0;
+            const SDL_GPUTextureCreateInfo *ci = &s_scratch[i].ci;
+            double one = (double)ci->width * ci->height * ci->layer_count_or_depth *
+                  (ci->format == SDL_GPU_TEXTUREFORMAT_R16G16B16A16_UNORM ? 8 : 4) * 1.34 / 1048576.0;
             mb += one;
             for (k = 0; k < REC_N; k++) if (s_scratch[i].snap[k]) mb += one;
         }
@@ -7242,7 +7279,8 @@ static int interp_present(FlipPacing *pacing)
     int64_t now = qpc(), moment, start;
     float t;
     int ok;
-    if (xbox_FramebufferOverlay(&ovl)) { WHY(2); interp_trace(NULL, 0, 0, 0); return 0; }
+    /* Asking takes in the title's newest movie frame: for the drawing thread only. */
+    if (s_show_thread ? SDL_GetAtomicInt(&s_movie) : xbox_FramebufferOverlay(&ovl)) { WHY(2); interp_trace(NULL, 0, 0, 0); return 0; }
     if (s_rec_act < 0) match_take(1);
     if (s_rec_act < 0 || !s_rec[s_rec_act].valid) { WHY(0); interp_trace(NULL, 0, 0, 0); return interp_holding(); }
     /* The pair being matched, when the image is past the one before it (it is nearly done). */
@@ -7333,13 +7371,13 @@ void nv2a_d3d_manual_present(int enabled)
     SDL_SetAtomicInt(&s_manual_present, enabled != 0);
 }
 
-void nv2a_d3d_flip_present(uint32_t surface_addr, uint32_t pitch, int show)
+static void show_start(void);
+
+static void flip_present(uint32_t surface_addr, uint32_t pitch, int show)
 {
     Surface *s;
     FlipPacing pacing = { 0, 0 };
     show = show && !SDL_GetAtomicInt(&s_manual_present);
-    if (!nv2a_d3d_init())
-        return;
     fbw_sdl_pump();
     if (s_overlay.frame) s_overlay.frame();
     s = surface_find(phys(surface_addr));
@@ -7426,6 +7464,17 @@ void nv2a_d3d_flip_present(uint32_t surface_addr, uint32_t pitch, int show)
     rec_begin();
 }
 
+void nv2a_d3d_flip_present(uint32_t surface_addr, uint32_t pitch, int show)
+{
+    if (!nv2a_d3d_init())
+        return;
+    show_start();
+    show_lock();
+    flip_present(surface_addr, pitch, show);
+    if (s_show_lock) { copy_end(); submit(NULL); }      /* the snapshots, before an image reads them */
+    show_unlock();
+}
+
 void nv2a_d3d_flip(uint32_t surface_addr, uint32_t pitch)
 {
     nv2a_d3d_flip_present(surface_addr, pitch, 1);
@@ -7503,6 +7552,7 @@ static int64_t interp_interval(void)
     /* Never faster than the GPU makes them, with room left for the title's own frames (s_interp_room): asked
      * for at the frame limit regardless, heavy settings (4x scale, MSAA) queued frames behind each other,
      * starved the title's steps (20 a second, not 30) and showed them unevenly, with repeats. */
+    if (limit <= 0 && s_show_lock && s_interp_room == 12) return 0;         /* the image thread's own time, nothing late */
     return s_interp_cost * s_interp_room / 8 > base ? s_interp_cost * s_interp_room / 8 : base;
 }
 
@@ -7517,14 +7567,93 @@ static int interp_due(void)
     return now >= s_busy_retry && now - s_last_present_qpc >= interp_interval();
 }
 
+/* A frame in between, if one is due; 1 if it was seen to. */
+static int interp_show(void)
+{
+    FlipPacing pacing = { 1, 0 };
+    int64_t before = s_last_present_qpc;
+    int shown;
+    if (!interp_due()) return 0;
+    shown = interp_present(&pacing);
+    SDL_SetAtomicInt(&s_self_paced, shown);
+    /* Handled without presenting (over budget, or the title behind), or none to make (a movie is showing, the frames
+     * are stale: what the window shows comes from the drawing thread): the next try waits a frame too, at
+     * least 1 ms, or 4 when nothing could be shown (a minimised window). Retried at once, the drawing thread asked tens of thousands of times a second, and the title's catch-up steps after a load took
+     * 90 ms instead of 27. */
+    if (!shown || s_last_present_qpc == before) {
+        int64_t wait = interp_interval(), least = qpf() / (shown ? 1000 : 250);
+        s_busy_retry = qpc() + (wait > least ? wait : least);
+    }
+    return shown;
+}
+
+static int SDLCALL show_run(void *unused)
+{
+    (void)unused;
+    s_show_thread = 1;
+    s_rec_pause = 1;
+    SDL_SetCurrentThreadPriority(SDL_THREAD_PRIORITY_HIGH);
+    for (;;) {
+        int64_t now = qpc(), wait = qpf() / 1000, give = now + qpf() / 5000;
+        while (SDL_GetAtomicInt(&s_show_want) && qpc() < give) SDL_CPUPauseInstruction();
+        SDL_LockMutex(s_show_lock);
+        if (!SDL_GetAtomicInt(&s_host_ui)) interp_show();
+        if (s_rec_act >= 0 || s_match >= 0) {
+            int64_t due = s_last_present_qpc + interp_interval();
+            now = qpc();
+            if (s_busy_retry > due) due = s_busy_retry;
+            wait = due - now;
+        }
+        SDL_UnlockMutex(s_show_lock);
+        if (wait > 0) SDL_DelayPrecise((Uint64)((double)wait * 1e9 / (double)qpf()));
+    }
+    return 0;
+}
+
+/* At a flip: the image thread, once there are frames to keep. RECOMP_INTERP_THREAD=0: the drawing thread makes the
+ * images, as it does while host UI (the debug overlay) is open over them. */
+static void show_start(void)
+{
+    static int tried;
+    const char *e;
+    SDL_Thread *th;
+    if (tried || !s_window || !SDL_GetAtomicInt(&s_interp_on) || !SDL_GetAtomicInt(&s_manual_present)) return;
+    tried = 1;
+    e = getenv("RECOMP_INTERP_THREAD");
+    if ((e && !atoi(e)) || !(s_show_lock = SDL_CreateMutex())) return;
+    if ((th = SDL_CreateThread(show_run, "images", NULL)) != NULL) { SDL_DetachThread(th); return; }
+    SDL_DestroyMutex(s_show_lock);
+    s_show_lock = NULL;
+}
+
+static void tick_locked(void);
+
 void nv2a_d3d_tick(void)
+{
+    static int64_t next_poll;
+    int64_t now;
+    if (s_init_state <= 0 && !nv2a_d3d_init())
+        return;
+    if (!s_show_lock) { tick_locked(); return; }
+    /* The caller spins on this: without anything to do, no lock. */
+    if (SDL_GetAtomicInt(&s_interp_req) || SDL_GetAtomicInt(&s_repeat)) show_lock();
+    else {
+        now = qpc();
+        if (now < next_poll) return;
+        if (!SDL_TryLockMutex(s_show_lock)) { SDL_SetAtomicInt(&s_show_want, 1); return; }
+        SDL_SetAtomicInt(&s_show_want, 0);
+        next_poll = now + qpf() / 1000;
+    }
+    tick_locked();
+    show_unlock();
+}
+
+static void tick_locked(void)
 {
     uint64_t now;
     uint32_t va, pitch;
     int interp, polled;
     static int64_t next_poll;
-    if (s_init_state <= 0 && !nv2a_d3d_init())
-        return;
     /* The caller spins on this between the title's submissions, and the title waits for the caller: window
      * events and the scanout below are looked at once a millisecond, not on every pass. */
     polled = qpc() >= next_poll;
@@ -7552,24 +7681,18 @@ void nv2a_d3d_tick(void)
         else request_complete(&s_repeat);
         return;
     }
-    if (interp_due()) {
-        FlipPacing pacing = { 1, 0 };
+    if (polled && s_show_lock) SDL_SetAtomicInt(&s_host_ui, xbox_FramebufferHostInputCaptured());
+    if ((!s_show_lock || SDL_GetAtomicInt(&s_host_ui)) && interp_due()) {
         int shown;
-        int64_t before = s_last_present_qpc;
         rec_outside_begin();
-        shown = interp_present(&pacing);
+        shown = interp_show();
         rec_outside_end();
-        SDL_SetAtomicInt(&s_self_paced, shown);
-        /* Handled without presenting (over budget, or the title behind): the next try waits a frame too. Retried
-         * at once, this thread asked tens of thousands of times a second, and the title's catch-up steps after a
-         * load took 90 ms instead of 27. */
-        if (shown && s_last_present_qpc == before) s_busy_retry = qpc() + interp_interval();
         if (shown) return;
-        /* None to make (a movie is showing, the frames are stale): what the window shows comes from below, and
-         * the next try waits a frame. */
-        s_busy_retry = qpc() + interp_interval();
     }
     if (!polled) return;
+    XboxOverlay ovl;
+    int movie = xbox_FramebufferOverlay(&ovl);
+    SDL_SetAtomicInt(&s_movie, movie);
     now = SDL_GetTicks();
     if (now - s_last_present < 16)
         return;
@@ -7577,8 +7700,6 @@ void nv2a_d3d_tick(void)
      * the newest frame between them. Loading screens, which do not flip, still get here. */
     if (SDL_GetAtomicInt(&s_interp_on) && (s_rec_act >= 0 || interp_holding()) && now - s_last_flip < 250)
         return;
-    XboxOverlay ovl;
-    int movie = xbox_FramebufferOverlay(&ovl);
     /* A title that asks for its frames (manual present) gets the one kept at its last flip. The surface scanned
      * out is the one it is drawing the next frame into: shown here, the HUD, glass and trees flickered. */
     if (SDL_GetAtomicInt(&s_manual_present) && !movie && now - s_last_flip < 250)
