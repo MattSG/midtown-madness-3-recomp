@@ -9,6 +9,8 @@ extern uint32_t mm3_split_player;  /* the one being made */
 
 uint32_t mm3_split_cameras(void);                       /* in the race now: 0 when the screen is whole */
 uint32_t mm3_split_begin(uint32_t caller);              /* a race makes its players: how many */
+uint32_t mm3_split_choice(uint32_t player);              /* puts player three's or four's car in the place this
+                                                          * returns, and back when called again */
 uint32_t mm3_split_pause_pad(uint32_t pad);             /* pad if player three's or four's, else player two's */
 void mm3_split_rect(uint32_t out, uint32_t screen);     /* D3DVIEWPORT8 of mm3_split_view */
 float mm3_split_aspect(void);

@@ -17,6 +17,8 @@ extern void sub_001E44B6_original(void);
 extern void sub_001F3163_original(void);
 extern void sub_001A6CE3_original(void), sub_001A6875_original(void);
 extern void sub_0011FE40_original(void), sub_0011D808_original(void), sub_0023F09B_original(void), sub_00069807_original(void);
+extern void sub_00120855_original(void), sub_000C5D0D_original(void), sub_00102106_original(void);
+extern void sub_001F34F7_original(void), sub_0011C368_original(void), sub_000C5C27(void);
 extern void sub_000383AC(void), sub_000383BD(void);
 extern void sub_001EB222(void), sub_001F3830(void), sub_001F47E4(void);
 
@@ -47,15 +49,22 @@ uint32_t mm3_split_cameras(void)
     return renderer && MEM32(renderer + 0x90u) == 1u ? MEM32(renderer + 0x50u) : 0;
 }
 
-uint32_t mm3_split_begin(uint32_t caller)
+/* Players three and four have the controllers left over by the title's two. */
+static void find_players(void)
 {
-    uint32_t most = mm3_split_players(), pad, i;
-    /* Starting the same race again keeps its cameras, so it keeps its players. */
-    if (caller == 0x001E40BFu && mm3_split_cameras()) return mm3_split_count;
+    uint32_t most = mm3_split_players(), pad;
     mm3_split_count = 2;
     for (pad = 0; pad < 4 && mm3_split_count < most; ++pad)
         if (pad != MEM32(INPUT + 0x10u) && pad != MEM32(INPUT + 0x14u) && connected(pad))
             s_pad[mm3_split_count++] = pad;
+}
+
+uint32_t mm3_split_begin(uint32_t caller)
+{
+    uint32_t i;
+    /* Starting the same race again keeps its cameras, so it keeps its players. */
+    if (caller == 0x001E40BFu && mm3_split_cameras()) return mm3_split_count;
+    find_players();
     for (i = 2; i < 4; ++i) {                   /* the lists keep their memory from race to race */
         memset(s_hud[i].record, 0, RECORD);
         s_hud[i].record[0x34 / 4] = s_hud[i].record[0x38 / 4] = 0x3F000000u;   /* the map's scale: 0.5 */
@@ -102,6 +111,117 @@ void sub_001E44B6(void)
             sub_001EB222();
         }
     sub_001E44B6_original();
+}
+
+/* Choosing cars: after player two the title starts the race. Players three and four first get player two's
+ * screens again, each answering to their own controller, and their choices wait here. */
+#define PROFILE 0x003C5CB4u
+static struct { uint32_t set, car, colour, gearbox, menu[5]; } s_choice[4];
+static uint32_t s_chooser, s_list;      /* the player choosing, counted from 0, if past two; the step from the list of cars */
+
+/* Player two's place in the profile and, if given, in the menu: the car's number in the list, its name and
+ * colours, and what the title last saw of the first two. */
+static void swap_choice(uint32_t player, uint32_t menu)
+{
+    const uint32_t profile = MEM32(PROFILE), at[5] = {menu + 0x120u, menu + 0x128u, menu + 0x130u, 0x003B855Cu, 0x003B8564u};
+    uint32_t i, v = MEM32(profile + 0xD0u);
+    MEM32(profile + 0xD0u) = s_choice[player].car; s_choice[player].car = v;
+    v = MEM32(profile + 0xD8u);
+    MEM32(profile + 0xD8u) = s_choice[player].colour; s_choice[player].colour = v;
+    v = MEM8(profile + 0xDDu);
+    MEM8(profile + 0xDDu) = (uint8_t)s_choice[player].gearbox; s_choice[player].gearbox = v;
+    for (i = 0; menu && i < 5; ++i) {
+        v = MEM32(at[i]);
+        MEM32(at[i]) = s_choice[player].menu[i]; s_choice[player].menu[i] = v;
+    }
+}
+
+uint32_t mm3_split_choice(uint32_t player)
+{
+    if (player < 2) return player;
+    if (!s_choice[player].set) return player & 1u;
+    swap_choice(player, 0);
+    return 1;
+}
+
+/* Player two's choice comes back to its place, and the menu is the title's again. */
+static void end_choosing(uint32_t menu)
+{
+    if (!s_chooser) return;
+    swap_choice(s_chooser, menu);
+    s_chooser = 0;
+}
+
+/* The menu starts the race: ecx the menu. */
+void sub_00120855(void)
+{
+    uint32_t menu = g_ecx, next = s_chooser ? s_chooser + 1u : 2u, lock;
+    if (MEM32(INPUT + 0x14u) == 0xFFu || !s_list) { sub_00120855_original(); return; }  /* not split screen */
+    if (!s_chooser) find_players();
+    if (s_chooser) s_choice[s_chooser].set = 1;
+    end_choosing(menu);                         /* s_choice[2] now holds player three's, and so on */
+    if (next >= mm3_split_count) {
+        g_ecx = menu;
+        sub_00120855_original();
+        return;
+    }
+    if (!s_choice[next].set) {                  /* the first time from what player two chose */
+        const uint32_t profile = MEM32(PROFILE);
+        s_choice[next].car = MEM32(profile + 0xD0u);
+        s_choice[next].colour = MEM32(profile + 0xD8u);
+        s_choice[next].gearbox = MEM8(profile + 0xDDu);
+        s_choice[next].menu[0] = MEM32(menu + 0x120u);
+        s_choice[next].menu[1] = MEM32(menu + 0x128u);
+        s_choice[next].menu[2] = MEM32(menu + 0x130u);
+        s_choice[next].menu[3] = MEM32(0x003B855Cu);
+        s_choice[next].menu[4] = MEM32(0x003B8564u);
+    }
+    swap_choice(next, menu);
+    s_chooser = next;
+    lock = MEM32(menu + 0x1Cu);                 /* the menu listens to the second player only */
+    MEM8(lock + 0x10u) = 1;
+    MEM32(lock + 0x14u) = 2;
+    g_ecx = s_list;                             /* back to the list of cars */
+    PUSH32(g_esp, 0); PUSH32(g_esp, 0); PUSH32(g_esp, 0); PUSH32(g_esp, 0);
+    PUSH32(g_esp, 0);
+    sub_000C5C27();
+    SET_LO8(g_eax, 1);
+    g_esp += 4;
+}
+
+/* A menu opens a screen over another; the step back undoes the same fields. */
+void sub_000C5D0D(void) { s_list = g_ecx; sub_000C5D0D_original(); }
+
+/* A screen of cars opens for player one (1) or two (2): the choosing starts anew. */
+void sub_00102106(void)
+{
+    if (s_chooser) {
+        uint32_t c = g_ecx;
+        end_choosing(MEM32(g_esp + 4u));
+        g_ecx = c;
+    }
+    sub_00102106_original();
+}
+
+/* A controller that is not player one's speaks for player two (ecx the controller). */
+void sub_001F34F7(void)
+{
+    if (s_chooser && connected(s_pad[s_chooser]) && MEM32(g_ecx + 0x8BCu) != s_pad[s_chooser]) {
+        SET_LO8(g_eax, 0);
+        g_esp += 8u;
+        return;
+    }
+    sub_001F34F7_original();
+}
+
+/* A text with numbers in it, such as "Player 2" over the list of cars: +0x1C the first number. */
+void sub_0011C368(void)
+{
+    uint32_t number = s_chooser ? MEM32(g_ecx + 0x1Cu) : 0;
+    if (!number || MEM32(number) != 0x00372308u || MEM32(number + 8u) != 2u) { sub_0011C368_original(); return; }
+    MEM32(number + 8u) = s_chooser + 1u;
+    sub_0011C368_original();
+    MEM32(number + 8u) = 2;
 }
 
 /* Every frame the title hands the two players' controllers to their cameras. */

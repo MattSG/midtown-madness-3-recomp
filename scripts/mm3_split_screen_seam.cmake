@@ -71,10 +71,10 @@ function(mm3_add_split_screen source_variable input)
 
     # Starting a race: the players, their cameras and the city's cameras.
     mm3_split_edit(sub_00123BD4 00123C00 "= 2;" "= mm3_split_begin(MEM32(ebp + 4));")
-    # The profile holds two car choices and names: players three and four take those of one and two.
+    # The profile holds two car choices and names: that of player three or four takes the place of player two's.
     mm3_split_edit(sub_00123BD4 00123CB8 "esi = MEM32(ebp + 8);"
-        "esi = MEM32(ebp + 8); mm3_split_player = ebx; ebx &= 1u;")
-    mm3_split_edit(sub_00123BD4 00123CEC "ebx++;" "ebx = mm3_split_player + 1u;")
+        "esi = MEM32(ebp + 8); mm3_split_player = ebx; ebx = mm3_split_choice(ebx);")
+    mm3_split_edit(sub_00123BD4 00123CEC "ebx++;" "mm3_split_choice(mm3_split_player); ebx = mm3_split_player + 1u;")
     mm3_split_edit(sub_001827C2 001828A9 "MEM32(eax + 4)" "(MEM32(eax + 4) & 1u)")
     mm3_split_edit(sub_001E3825 001E3B3C "(0x5C)" "(0x54 + 4 * mm3_split_count)")
     mm3_split_edit(sub_001E4255 001E426E "ecx++;" "ecx = ecx ? mm3_split_count : 1;")
