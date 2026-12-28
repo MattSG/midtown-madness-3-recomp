@@ -1,30 +1,38 @@
-# MM3's authored fog shaders. The runtime owns no copy of these rules or HLSL.
+# MM3's authored shaders (distance fog, end-of-scene pass). The runtime owns no copy of these rules or HLSL.
+# _mm3_shader(target generated-dir source entry): <entry>.<format>.h with the bytes of <entry>_<format>.
+function(_mm3_shader target gen shader entry)
+    string(REGEX MATCH "vs$|ps$" stage "${entry}")
+    string(TOUPPER "${stage}" STAGE)
+    set(formats spirv)
+    if(WIN32)
+        list(APPEND formats dxil)
+    endif()
+    foreach(format IN LISTS formats)
+        set(out "${gen}/mm3_${entry}.${format}.h")
+        set(flags)
+        if(format STREQUAL "spirv")
+            set(flags -spirv -fspv-target-env=vulkan1.0 -fvk-use-dx-layout)
+        endif()
+        add_custom_command(OUTPUT "${out}"
+            COMMAND "${XBOXRECOMP_DXC}" -nologo -HV 2018 -Wno-ignored-attributes
+                -T ${stage}_6_0 -E ${entry} -D SDLGPU -D STAGE_${STAGE}
+                -I "${XBOXRECOMP_DIR}/src/video/shaders" ${flags}
+                -Fh "${out}" -Vn mm3_${entry}_${format} "${shader}"
+            DEPENDS "${shader}" "${XBOXRECOMP_DIR}/src/video/shaders/nv2a_bindings.hlsli"
+            VERBATIM)
+        target_sources(${target} PRIVATE "${out}")
+    endforeach()
+endfunction()
+
 function(mm3_render_fog_shaders target)
-    get_filename_component(_mm3 "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/.." ABSOLUTE)
-    set(_shader "${_mm3}/src/mods/shaders/distance_fog.hlsl")
+    get_filename_component(_shaders "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../src/mods/shaders" ABSOLUTE)
     set(_gen "${CMAKE_CURRENT_BINARY_DIR}/${target}_mm3_fog")
     file(MAKE_DIRECTORY "${_gen}")
     target_include_directories(${target} PRIVATE "${_gen}")
-    set(_formats spirv)
-    if(WIN32)
-        list(APPEND _formats dxil)
-    endif()
-    foreach(_stage vs ps)
-        string(TOUPPER "${_stage}" _STAGE)
-        foreach(_format IN LISTS _formats)
-            set(_out "${_gen}/mm3_fog_${_stage}.${_format}.h")
-            set(_flags)
-            if(_format STREQUAL "spirv")
-                set(_flags -spirv -fspv-target-env=vulkan1.0 -fvk-use-dx-layout)
-            endif()
-            add_custom_command(OUTPUT "${_out}"
-                COMMAND "${XBOXRECOMP_DXC}" -nologo -HV 2018 -Wno-ignored-attributes
-                    -T ${_stage}_6_0 -E fog_${_stage} -D SDLGPU -D STAGE_${_STAGE}
-                    -I "${XBOXRECOMP_DIR}/src/video/shaders" ${_flags}
-                    -Fh "${_out}" -Vn mm3_fog_${_stage}_${_format} "${_shader}"
-                DEPENDS "${_shader}" "${XBOXRECOMP_DIR}/src/video/shaders/nv2a_bindings.hlsli"
-                VERBATIM)
-            target_sources(${target} PRIVATE "${_out}")
-        endforeach()
+    foreach(_entry fog_vs fog_ps)
+        _mm3_shader(${target} "${_gen}" "${_shaders}/distance_fog.hlsl" ${_entry})
+    endforeach()
+    foreach(_entry post_vs light_ps blur_ps shafts_ps down_ps up_ps compose_ps aa_ps)
+        _mm3_shader(${target} "${_gen}" "${_shaders}/scene_post.hlsl" ${_entry})
     endforeach()
 endfunction()

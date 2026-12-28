@@ -91,15 +91,32 @@ The launcher settings and explicit environment overrides take precedence.
 City view distance defaults to 2×. Higher values are available under
 **View distance** and can cause frame stalls in dense scenes.
 
-**Contact occlusion** adds subtle local depth shading. **Fog start**, **Fog end**
-and **Fog density** control the extended-view haze. The start and end are
-fractions of the current camera's far plane. Defaults preserve the previous
-fog curve and keep contact occlusion off. These options use the extended
-draw-distance mod's depth pass and work on Vulkan and Direct3D 12.
+**Fog start**, **Fog end** and **Fog density** control the extended-view haze.
+The start and end are fractions of the current camera's far plane, and the
+defaults preserve the previous fog curve. They need the extended draw-distance
+mod.
+
+These effects run on the finished 3D view, before the HUD, on Vulkan and
+Direct3D 12:
+
+| Setting | What it does | Launcher default |
+|---|---|---|
+| Anti-aliasing | Smooths edges, railings and leaves | On |
+| Smooth gradients | Removes the steps from skies, haze and paint | On |
+| Reflection detail | Resolution of the cars' reflections | 2x |
+| Ambient occlusion | Shades corners, recesses and the ground under cars | Off |
+| Bounced light | Lit surfaces colour what stands next to them | Off |
+| Contact shadows | Small sun shadows at kerbs, posts and car parts | Off |
+| Sun shafts | Light streaming past trees and roofs towards the sun | Off |
+| Bloom | Bright light glows; highlights roll off instead of clipping | Off |
+
+Split screen gets the edge smoothing, gradients and bloom, without the
+lighting effects. Menus are left alone.
 
 For a stock-distance comparison set `MM3_MOD_DRAW_DISTANCE=0`,
 `RECOMP_WORLD_TRILINEAR=0`, `MM3_FACADE_FLOORS=2`,
-`RECOMP_ANISO=1` and `RECOMP_RENDER_SCALE=1`. Keep the remaining settings
+`RECOMP_ANISO=1`, `RECOMP_MSAA=1`, `RECOMP_EFFECT_SCALE=1`, `MM3_DEBAND=0`
+and `RECOMP_RENDER_SCALE=1`. Keep the remaining settings
 identical between benchmark runs.
 
 ## Xbox saves
@@ -118,6 +135,7 @@ Visual and gameplay fixes are on by default; cheats and developer features are o
 | Widescreen | Wider view, HUD at the window edges |
 | Extended draw distance | Draw further, with depth fog |
 | Smooth skyline | Filter the distant skyline |
+| Full-detail cars | Opponents and police use the player's car models (off) |
 | Field of view | Adjust the race camera |
 | Console-rate simulation | Keep the game's 30 Hz simulation at any frame rate |
 | Frame interpolation | Smooth motion above 30 fps, about 50 ms of latency (off) |

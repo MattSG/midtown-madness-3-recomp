@@ -10,14 +10,14 @@ extern int nv2a_sdlgpu_host_draw_replayable(const NvD3DState *, int (*)(const Nv
 
 /* Plain data only: frame interpolation keeps a copy and draws the pass again (nv2a_sdlgpu.c). */
 typedef struct {
-    float scale, start, end, density, contact;
+    float scale, start, end, density;
     uint32_t argb, flags;
     float sky[4];
 } FogArgs;
 
 static struct {
     int ready;
-    float start, end, density, contact;
+    float start, end, density;
 } fog_settings;
 
 static void fog_load_settings(void)
@@ -26,7 +26,6 @@ static void fog_load_settings(void)
     fog_settings.start = recomp_env_float_in_range("MM3_FOG", "RECOMP_FOG_START", 0, 0, .95f);
     fog_settings.end = recomp_env_float_in_range("MM3_FOG", "RECOMP_FOG_END", 0, 0, 1);
     fog_settings.density = recomp_env_float_in_range("MM3_FOG", "RECOMP_FOG_DENSITY", 1, .05f, 4);
-    fog_settings.contact = recomp_env_float_in_range("MM3_FOG", "RECOMP_CONTACT_AO", 0, 0, .6f);
     fog_settings.ready = 1;
 }
 static int fog_target(const NvHostTarget *target,void *user)
@@ -36,7 +35,7 @@ static int fog_target(const NvHostTarget *target,void *user)
         a->scale*(target->depth_bits == 16 ? 65536.f : 16777216.f),
         (a->flags & MM3_FOG_SKY_FILL) ? 1.f : 0.f,
         ((a->argb>>16)&255)/255.f,((a->argb>>8)&255)/255.f,(a->argb&255)/255.f,0,
-        0,0,0,0, a->density,a->contact,(float)target->width,(float)target->height};
+        0,0,0,0, a->density};
     if (a->flags & MM3_FOG_SKY_FADE) {
         params[8] = 2.f*a->sky[0]/target->width;
         params[9] = -2.f*a->sky[1]/target->height;
@@ -64,8 +63,7 @@ void mm3_render_fog(const NvD3DState *state,float depth_to_world,float far_clip,
         start = adjusted_start;
         end = adjusted_end;
     }
-    FogArgs args = {depth_to_world, start, end, fog_settings.density, fog_settings.contact,
-                    argb, flags, {0,0,0,0}};
+    FogArgs args = {depth_to_world, start, end, fog_settings.density, argb, flags, {0,0,0,0}};
     if (sky) memcpy(args.sky,sky,sizeof args.sky);
     nv2a_sdlgpu_host_draw_replayable(state,fog_target,&args,sizeof args);
 }

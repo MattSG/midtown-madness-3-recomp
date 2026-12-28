@@ -8,7 +8,7 @@ D3D12 uses DXIL for game-specific postprocessing.
 | Candidate | Visual or performance return | Complexity and regression risk |
 | --- | --- | --- |
 | Configure the existing W-depth fog | Greater control over distant visibility without changing geometry submission or sky composition | Low. Validate start and end together and preserve the previous fog defaults. |
-| Screen-space contact occlusion | More local depth under cars and near intersections between surfaces | Low to moderate. Fold eight depth taps into the fog pass, fade on distance and reject large depth steps. Leave it optional because screen-space estimates can create halos. |
+| End-of-scene lighting: ambient occlusion, bounced light, contact shadows, sun shafts, bloom | More local depth, and light that reacts to the scene | Moderate. Runs once per frame between the 3D view and the HUD. Off by default because screen-space estimates only know what is on screen. |
 | Reuse validated texture layouts within a pushbuffer epoch | Reduce repeated CPU work in texture setup | Low. Key the complete layout and keep full content validation on the next kick. |
 | Reuse unchanged vertex-program blocks | Avoid repetitive byte comparisons on the draw path | Low. Check interpreter revisions and command-buffer identity before skipping the comparison. |
 | Raise the city far plane again | Potentially more distant scenery in unobstructed views | Higher streaming risk. The preceding pass found multi-second stalls at 3× around Montmartre, so the default remains 2×. Existing distance controls remain available. |
@@ -37,6 +37,32 @@ Sampling has a known limit: a partial CPU write that misses every sampled byte
 of a steady texture or target is picked up on the next frame's full check, not
 the next kick. `RECOMP_TEXTURE_CACHE_REFERENCE=1` and
 `RECOMP_VSH_CACHE_REFERENCE=1` restore the full checks for comparison.
+
+## End-of-scene pass
+
+`src/mods/scene_post.c` works on the finished 3D view. The title's draw routine
+puts the camera and the sun in the pushbuffer; the pass runs ahead of the first
+draw without a depth test that blends over that target, which is the first name
+tag or HUD piece. The HUD is never filtered.
+
+- Ambient occlusion marks 32 directions around each pixel as open or blocked,
+  in the manner of GTAO with a visibility bitmask, so thin objects do not
+  shade like walls. The same samples collect the bounced light, and a short
+  march towards the sun gives the contact shadows.
+- Anti-aliasing is a post-process edge filter. `RECOMP_MSAA` selects it: the SDL
+  GPU renderer never had multisampling, and the setting did nothing before.
+- Sun shafts aim at the painted sun disc, which stands lower than the light
+  that shades the world.
+- The cars' stencil shadows were missing in widescreen, because their 320x240
+  pass of 2x2 samples got a separate, narrower depth buffer. They are back.
+
+GPU time of all effects together on an RTX 5080, single runs: 0.25 to 0.5 ms
+per frame at 2x render scale on Vulkan, up to 0.37 ms on Direct3D 12, and
+about 1.0 ms at 4x on Vulkan. Renderer CPU time rises by about 0.1 ms.
+
+Split screen was checked on Vulkan only. Not checked: rain, Washington, native
+Linux and GPUs of other vendors. Full-detail cars were raced against four opponents;
+careers and larger fields were not tried.
 
 ## Measurements
 

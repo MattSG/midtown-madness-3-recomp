@@ -28,6 +28,7 @@ void mm3_mods_init(void)
     mm3_dvd_media_init();
     mm3_debug_overlay_init();
     mm3_render_commands_init();
+    mm3_scene_post_init();
     xbox_InputSetMenuProbe(in_menu);
     /* Without the widescreen hooks the title draws 4:3; show it that way. */
     if (!mm3_mod_on(MM3_MOD_WIDESCREEN))

@@ -250,10 +250,40 @@ static void fog_pb_rollover(void *user)
     g_eax=eax; g_ecx=ecx; g_edx=edx; g_ebp=ebp; g_seh_ebp=seh;
 }
 
+/* The camera and the sun of the frame, for the end-of-scene pass (scene_post.c). The renderer object keeps
+ * the view and projection matrices at +0x1F24 and +0x1EE4 and its copy of the light shader constants:
+ * the sun's colour at +0x179C and the direction its light travels at +0x17CC, in world space. The disc
+ * painted on the sky dome stands in the same compass direction but lower, about 14 degrees up. */
+static void send_scene_camera(uint32_t camera, uint32_t device)
+{
+    float depth_scale = MEMF(camera+0x1ED8), sun[3], disc[3], flat;
+    uint32_t cursor = xbox_pb_reserve(device, MM3_SCENE_WORDS*4, fog_pb_rollover, NULL), i, j;
+    if (!cursor) return;
+    MEM32(cursor) = MM3_SCENE_HEADER;
+    MEM32(cursor+4) = MM3_SCENE_TAG;
+    MEMF(cursor+8) = 1.f/depth_scale;
+    MEMF(cursor+12) = MEMF(camera+0x1EE4)/depth_scale;
+    MEMF(cursor+16) = MEMF(camera+0x1EF8)/depth_scale;
+    for (i = 0; i < 3; ++i) sun[i] = MEMF(camera+0x17CC+4*i);
+    flat = fmaxf(sqrtf(sun[0]*sun[0] + sun[2]*sun[2]), 1e-3f);
+    disc[0] = -sun[0]/flat*.970f; disc[1] = .242f; disc[2] = -sun[2]/flat*.970f;
+    for (i = 0; i < 3; ++i) {
+        float light = 0, sky = 0;
+        for (j = 0; j < 3; ++j) {
+            light += sun[j]*MEMF(camera+0x1F24+16*j+4*i);
+            sky += disc[j]*MEMF(camera+0x1F24+16*j+4*i);
+        }
+        MEMF(cursor+20+4*i) = light;
+        MEMF(cursor+32+4*i) = MEMF(camera+0x179C+4*i);
+        MEMF(cursor+44+4*i) = sky;
+    }
+}
+
 void sub_000F8DCE(void)
 {
-    if (!mm3_mod_on(MM3_MOD_DRAW_DISTANCE)) { sub_000F8DCE_original(); return; }
     uint32_t camera = MEM32(g_ecx+0xC), device = MEM32(0x351F48);
+    send_scene_camera(camera, device);
+    if (!mm3_mod_on(MM3_MOD_DRAW_DISTANCE)) { sub_000F8DCE_original(); return; }
     float depth_scale = MEMF(camera+0x1ED8), far_clip = MEMF(camera+0x1FB0);
     /* The fork reserves the record, rolling the native cursor over first when
      * its soft limit is too close. A missing reservation omits the sky mask. */

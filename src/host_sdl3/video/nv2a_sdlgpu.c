@@ -1523,8 +1523,6 @@ int nv2a_d3d_init(void)
     if ((e = getenv("RECOMP_ANISO")) != NULL) s_aniso = (uint32_t)atoi(e);
     if (s_aniso < 1) s_aniso = 1;
     if (s_aniso > 16) s_aniso = 16;
-    if ((e = getenv("RECOMP_MSAA")) != NULL && atoi(e) > 1)
-        fprintf(stderr, "[SDLGPU] RECOMP_MSAA=%s: targets are single-sample here; render scale supersamples\n", e);
     s_init_state = 1;
     fprintf(stderr, "[SDLGPU] renderer ready: %ux%u internal, display aspect %.3f, %ux AF\n",
             (uint32_t)(GUEST_W * s_scale * widen() + 0.5f), (uint32_t)(GUEST_H * s_scale + 0.5f),
@@ -2969,6 +2967,10 @@ uint32_t nv2a_d3d_zpass_read(void)
 
 static uint32_t s_zero_block[4];
 
+static void (*s_draw_hook)(const NvD3DState *);
+/* Called ahead of every guest draw; the hook may use nv2a_sdlgpu_host_draw_replayable. */
+void nv2a_sdlgpu_set_draw_hook(void (*hook)(const NvD3DState *)) { s_draw_hook = hook; }
+
 /* Draw bisect (diagnostic). RECOMP_DRAW_LIMIT=<file>: the file holds an integer K, read once a frame;
  * draws numbered above K within the frame are skipped, so a held scene can be re-rendered with fewer
  * draws to find which one paints a pixel. Without the file (or K < 0) nothing is skipped. With
@@ -3033,6 +3035,7 @@ void nv2a_d3d_draw_ub(const NvD3DState *st, int topology, const NvD3DAttrib attr
 
     if (!nv2a_d3d_init() || !ni || hi < lo || ib_bytes > IB_BYTES)
         return;
+    if (s_draw_hook) s_draw_hook(st);
     if (draw_gated(st, program, ni))
         return;
     memset(&uc, 0, sizeof uc);

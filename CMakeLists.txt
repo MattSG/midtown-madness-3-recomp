@@ -305,7 +305,7 @@ if(MSVC)
 endif()
 
 # The distance enhancement belongs to this port, including host shaders.
-target_sources(mm3_recomp PRIVATE src/mods/render_fog.c)
+target_sources(mm3_recomp PRIVATE src/mods/render_fog.c src/mods/scene_post.c)
 include(cmake/MM3RenderFog.cmake)
 mm3_render_fog_shaders(mm3_recomp)
 
