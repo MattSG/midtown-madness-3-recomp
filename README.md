@@ -86,9 +86,12 @@ shimmering during motion. Set `RECOMP_WORLD_TRILINEAR=0` to use the original
 mip transitions.
 
 The Quality profile (`python scripts/play.py --profile Quality`) uses 3×
-detail distance and models the lowest three floors of nearby buildings.
+rendering scale, 8× anti-aliasing,
+4× detail distance and models the lowest three floors of nearby buildings.
 The launcher settings and explicit environment overrides take precedence.
-City view distance defaults to 2×. Higher values are available under
+The frame limit follows the monitor's refresh rate unless set.
+City view distance defaults to 2×, with the city loaded that far in
+single-screen play. Higher values are available under
 **View distance** and can cause frame stalls in dense scenes.
 
 **Fog start**, **Fog end** and **Fog density** control the extended-view haze.

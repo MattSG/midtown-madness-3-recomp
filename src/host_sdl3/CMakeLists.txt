@@ -27,6 +27,19 @@ include(Nv2aSdlgpu)     # xbr_sdlgpu_shaders()
 
 set(_gen ${CMAKE_CURRENT_BINARY_DIR}/generated)
 xbr_sdlgpu_shaders(${_gen} _shader_headers)
+# The combiner shader as text, compiled again at run time for each combiner setup (nv2a_sdlgpu.c, spec_*).
+set(_combiner_text)
+foreach(_part IN LISTS NV2A_HLSL_PARTS)
+    if(_part MATCHES "nv2a_(bindings|varyings|combiner)\\.hlsl")
+        list(APPEND _combiner_text ${_part})
+    endif()
+endforeach()
+string(JOIN "|" _combiner_inputs ${_combiner_text})
+add_custom_command(OUTPUT ${_gen}/nv2a_combiner_text.inc
+    COMMAND ${CMAKE_COMMAND} -DNAME=s_combiner_hlsl -DOUT=${_gen}/nv2a_combiner_text.inc
+            "-DINPUTS=${_combiner_inputs}" -P ${XBOXRECOMP_DIR}/cmake/EmbedText.cmake
+    DEPENDS ${_combiner_text} VERBATIM)
+list(APPEND _shader_headers ${_gen}/nv2a_combiner_text.inc)
 
 add_library(xbox_d3d8 STATIC
     d3d/d3d8_device.c d3d/d3d8_gamma.c d3d/d3d8_resources.c d3d/d3d8_shaders.c

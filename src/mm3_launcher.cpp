@@ -211,7 +211,7 @@ Rml::Vector<Option> g_options = {
      {{"", "Auto"}, {"1280x720", "720p"}, {"1600x900", "900p"}, {"1920x1080", "1080p"}, {"2560x1440", "1440p"}}},
     {"", "Aspect ratio", "Widescreen HUD follows it.", "RECOMP_ASPECT", "", "",
      {{"", "Window"}, {"16:10", "16:10"}, {"16:9", "16:9"}, {"4:3", "4:3"}}},
-    {"", "Frame limit", "", "RECOMP_FPS_LIMIT", "60", "",
+    {"", "Frame limit", "", "RECOMP_FPS_LIMIT", "auto", "",
      {{"auto", "Monitor"}, {"30", "30"}, {"60", "60"}, {"120", "120"}, {"144", "144"}, {"165", "165"}, {"240", "240"},
       {"0", "Unlimited"}}},
     {"", "V-Sync", "", "RECOMP_VSYNC", "0", "",
