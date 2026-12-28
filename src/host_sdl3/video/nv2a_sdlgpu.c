@@ -7223,6 +7223,7 @@ static int64_t interp_beat(int64_t real)
     }
     if (limit > 0 && refresh > limit + limit / 4) return real;
     step = interp_interval();
+    if (limit <= 0 || step < qpf() * 4 / 5 / refresh) return real;      /* more images than it shows: the display takes the newest */
     if (step < qpf() / refresh) step = qpf() / refresh;
     n = last ? (real - last + step / 2) / step : 0;
     beat += n * step;
@@ -7498,7 +7499,7 @@ static int64_t interp_interval(void)
     static int limit = -2;
     int64_t base;
     if (limit == -2) limit = recomp_frame_limit_from_env();
-    base = qpf() / (limit > 0 ? limit : 240);
+    base = qpf() / (limit > 0 ? limit : 1000);
     /* Never faster than the GPU makes them, with room left for the title's own frames (s_interp_room): asked
      * for at the frame limit regardless, heavy settings (4x scale, MSAA) queued frames behind each other,
      * starved the title's steps (20 a second, not 30) and showed them unevenly, with repeats. */
