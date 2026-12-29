@@ -583,7 +583,7 @@ static void rec_vsh_uniform(uint32_t slot, const void *data, uint32_t bytes, uin
     static VshStamp stamps[2];
     VshStamp *stamp = &stamps[slot - 2];
     if (!s_vsh_cache_reference && stamp->data == data && stamp->command == s_cmd_serial &&
-        stamp->version == version)
+        stamp->version == version && s_last_uni_len[0][slot] == bytes)     /* 0: a kept pass begins (target) */
         return;
     if (rec_uniform(0, slot, data, bytes))
         *stamp = (VshStamp){data, s_cmd_serial, version};
@@ -2763,6 +2763,7 @@ static void y16_draw(SDL_GPUTexture *dst, int *dst_clear, uint32_t w, uint32_t h
     Op *o;
     pipe_key_plain(&k, SH_Y16_VS, (uint8_t)shader, FMT_RGBA16, SDL_GPU_PRIMITIVETYPE_TRIANGLELIST);
     if (!(p = pipeline(&k))) return;
+    *dst_clear = 1;                 /* all of it is drawn over: nothing to load, or for a replay to copy first */
     target(dst, dst_clear, NULL, NULL);
     if (!(o = op_add(OP_PIPE))) return;
     o->pipe = p;
@@ -4660,6 +4661,9 @@ typedef struct {
     size_t op0, nops;
     uint32_t a, b, w, h;                /* COPY or MIP_BLIT: destination level, source level, destination size */
     uint32_t source_w, source_h;         /* MIP_BLIT source size */
+    SDL_Rect part;                      /* COPY: what of it a replay has to copy (rec_trim) */
+    uint8_t over;                       /* COPY: nothing its destination held stays */
+    uint8_t unseen;                     /* nothing of it reaches the picture (rec_unseen) */
     int (*draw)(const NvHostTarget *, void *);
     size_t user;                        /* HOST: its argument, in the arena */
     NvHostTarget ht;
@@ -4897,9 +4901,12 @@ static void rec_copy(SDL_GPUTexture *dst, uint32_t dst_level, SDL_GPUTexture *sr
                      uint32_t src_level, uint32_t w, uint32_t h)
 {
     RecItem *it = rec_item(&s_rec[s_rec_w], R_COPY);
+    const TexDesc *d = texdesc_find(dst);
     if (!it) return;
+    it->over = d && !dst_level && w == d->ci.width && h == d->ci.height && d->ci.num_levels == 1;
     it->color = dst; it->depth = src;
     it->a = dst_level; it->b = src_level; it->w = w; it->h = h;
+    it->part = (SDL_Rect){0, 0, (int)w, (int)h};
 }
 
 static void rec_mip_blit(const SDL_GPUBlitInfo *blit)
@@ -4919,7 +4926,11 @@ static void rec_mip_blit(const SDL_GPUBlitInfo *blit)
 static void rec_mips(SDL_GPUTexture *tex)
 {
     RecItem *it = rec_item(&s_rec[s_rec_w], R_MIPS);
-    if (it) it->color = tex;
+    const TexDesc *d = texdesc_find(tex);
+    if (!it) return;
+    it->color = tex;
+    if (it > s_rec[s_rec_w].items && it[-1].kind == R_COPY && it[-1].color == tex && !it[-1].a && d &&
+        it[-1].w == d->ci.width && it[-1].h == d->ci.height) it[-1].over = 1;       /* these are its other levels */
 }
 
 static void rec_host(int (*draw)(const NvHostTarget *, void *), const void *user, size_t bytes)
@@ -6811,6 +6822,90 @@ static void rec_dump(const Rec *r, const Rec *p)
     fclose(f);
 }
 
+/* The title copies its whole picture some ten times for each player's view, most with only that view drawn into
+ * since the last copy, or nothing. The copy already holds the rest, so a replay copies just the rectangle drawn. */
+static void rec_trim(Rec *r)
+{
+    struct { SDL_GPUTexture *dst, *src; uint32_t w, h; SDL_Rect drawn; } held[16];
+    int n = 0, k;
+    size_t i, j;
+    for (i = 0; i < r->nitems; i++) {
+        RecItem *it = &r->items[i];
+        SDL_GPUTexture *to = it->kind == R_HOST ? (SDL_GPUTexture *)it->ht.colour : it->color;
+        SDL_Rect drawn = {0, 0, 0, 0};
+        int same = -1, all = it->kind != R_PASS || it->color_clear;
+        if (it->unseen || it->kind == R_MIPS) continue;     /* the first level stays, and only that is trimmed */
+        if (it->kind == R_COPY && !it->a && !it->b)
+            for (k = 0; k < n; k++)
+                if (held[k].dst == to && held[k].src == it->depth && held[k].w == it->w && held[k].h == it->h) same = k;
+        if (same >= 0) {
+            SDL_Rect whole = {0, 0, (int)it->w, (int)it->h};
+            if (!SDL_GetRectIntersection(&held[same].drawn, &whole, &it->part)) it->part.w = it->part.h = 0;
+            drawn = it->part;
+            all = 0;
+        }
+        for (j = 0; it->kind == R_PASS && !all && j < it->nops; j++) {
+            const Op *o = &r->ops[it->op0 + j];
+            if ((o->kind == OP_DRAW || o->kind == OP_DRAWI) && o->sc.w > 0 && o->sc.h > 0)
+                SDL_GetRectUnion(&drawn, &o->sc, &drawn);
+        }
+        for (k = 0; k < n; k++) {
+            if (k != same && (held[k].dst == to || (all && held[k].src == to) || (it->kind == R_PASS && held[k].src == it->depth))) {
+                held[k--] = held[--n];
+                if (same == n) same = k + 1;
+            } else if (held[k].src == to) SDL_GetRectUnion(&held[k].drawn, &drawn, &held[k].drawn);
+        }
+        if (same >= 0) held[same].drawn = (SDL_Rect){0, 0, 0, 0};
+        else if (it->kind == R_COPY && !it->a && !it->b && to != it->depth && n < (int)SDL_arraysize(held)) {
+            held[n].dst = to; held[n].src = it->depth; held[n].w = it->w; held[n].h = it->h;
+            held[n++].drawn = (SDL_Rect){0, 0, 0, 0};
+        }
+    }
+}
+
+/* What the title draws for its next frame (small moving textures, a copy of the screen) is left out of the replays:
+ * from the last item back, all that no later one reads before it is written over, and is not the picture itself. */
+static void rec_unseen(Rec *r)
+{
+    SDL_GPUTexture *read[128], *seen[256] = { 0 };      /* seen: by address, already in `read` */
+    int n = 0, k;
+    size_t i, j;
+    uint32_t q;
+#define READS(t) do { SDL_GPUTexture *t_ = (t); for (k = 0; k < n && read[k] != t_; k++) ; \
+        if (k == n && t_) { if (n == (int)SDL_arraysize(read)) goto many; read[n++] = t_; } } while (0)
+    READS(r->final.tex);
+    for (i = r->nitems; i-- > 0; ) {
+        RecItem *it = &r->items[i];
+        SDL_GPUTexture *to = it->kind == R_HOST ? (SDL_GPUTexture *)it->ht.colour : it->color;
+        for (k = 0; k < n && read[k] != to && (it->kind != R_PASS || !it->depth || read[k] != it->depth); k++) ;
+        if (k == n) { it->unseen = 1; continue; }
+        if (it->over) {
+            read[k] = read[--n];
+            memset(seen, 0, sizeof seen);
+        }                                   /* else it goes on from what its target holds */
+        READS(it->kind == R_HOST ? (SDL_GPUTexture *)it->ht.depth : it->depth);
+        for (j = 0; it->kind == R_PASS && j < it->nops; j++) {
+            const Op *o = &r->ops[it->op0 + j];
+            const SDL_GPUTextureSamplerBinding *b = (const SDL_GPUTextureSamplerBinding *)(r->arena + o->a);
+            if (o->kind != OP_SAMPLERS) continue;
+            for (q = 0; q < o->b; q++) {
+                SDL_GPUTexture *t = b[q].texture, **s = &seen[((uintptr_t)t >> 4 ^ (uintptr_t)t >> 12) & 255];
+                size_t w;
+                if (*s == t) continue;
+                *s = t;
+                for (w = 0; w < i; w++)         /* only what an earlier item draws matters */
+                    if (t == r->items[w].depth ||
+                        t == (r->items[w].kind == R_HOST ? (SDL_GPUTexture *)r->items[w].ht.colour : r->items[w].color)) break;
+                if (w < i) READS(t);
+            }
+        }
+    }
+    return;
+many:
+    for (i = 0; i < r->nitems; i++) r->items[i].unseen = 0;
+#undef READS
+}
+
 /* Matching a kept frame with the one before it took a quarter of the drawing thread's time, so it has its own
  * thread. That reads both records and writes only the new one's sets, vertex copies and lists. The drawing thread
  * starts it at a flip, shows only the pair before until it is done, and takes the new pair itself (match_take):
@@ -6824,6 +6919,8 @@ static void match_frame(Rec *r, const Rec *p)
     if (only == (const char *)-1) only = getenv("RECOMP_INTERP_ONLY");
     rec_sets(r);
     if (r->bad) return;
+    rec_unseen(r);
+    rec_trim(r);
     rec_pair(r, only && (*only == 'v' || *only == 'n') ? NULL : p);
     rec_vpair(r, only && (*only == 'c' || *only == 'n') ? NULL : p);
     lights_blend(r, only && *only == 'n' ? NULL : p);
@@ -7168,18 +7265,24 @@ static int rec_replay(Rec *r, float t)
     s_replay++;
     for (n = 0; n < r->nitems; n++) {
         RecItem *it = &r->items[n];
+        if (it->unseen) continue;
         if (it->kind == R_COPY) {
             Scratch *d = scratch_find(it->color);
             SDL_GPUTextureLocation a, b;
             SDL_GPUCopyPass *cp;
             if (!d) { REPLAY_FAIL("copy-dst"); return 0; }
-            if (d->written != s_replay) { scratch_seed(c, d); d->written = s_replay; }
+            if (!it->part.w) continue;          /* it holds that already */
+            if (d->written != s_replay) {
+                if (d->ci.num_levels > 1 || it->w != d->ci.width || it->h != d->ci.height) scratch_seed(c, d);
+                d->written = s_replay;
+            }
             memset(&a, 0, sizeof a);
             memset(&b, 0, sizeof b);
             a.texture = scratch_view(it->depth); a.mip_level = it->b;
             b.texture = d->tex; b.mip_level = it->a;
+            a.x = b.x = (uint32_t)it->part.x; a.y = b.y = (uint32_t)it->part.y;
             cp = SDL_BeginGPUCopyPass(c);
-            SDL_CopyGPUTextureToTexture(cp, &a, &b, it->w, it->h, 1, false);
+            SDL_CopyGPUTextureToTexture(cp, &a, &b, (uint32_t)it->part.w, (uint32_t)it->part.h, 1, false);
             SDL_EndGPUCopyPass(cp);
         } else if (it->kind == R_MIP_BLIT) {
             Scratch *d = scratch_find(it->color);
