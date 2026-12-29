@@ -388,6 +388,58 @@ static void test_aa_extent(void)
     puts("PASS: an anti-aliased target has the size the title gave it");
 }
 
+/* What a frame in between leaves out: passes and copies nothing reads, and what of a copy is there already. */
+static void test_replay_trim(void)
+{
+    static char tex[4];                     /* only their addresses count */
+    SDL_GPUTexture *scene = (SDL_GPUTexture *)&tex[0], *copy = (SDL_GPUTexture *)&tex[1], *spare = (SDL_GPUTexture *)&tex[2];
+    static const struct { int kind, to; SDL_Rect sc; int reads, unseen; SDL_Rect part; } want[] = {
+        { R_PASS, 0, {0, 0, 100, 100}, 0, 0, {0} },
+        { R_COPY, 1, {0}, 0, 0, {0, 0, 100, 100} },
+        { R_PASS, 0, {50, 0, 50, 50}, 1, 0, {0} },
+        { R_COPY, 1, {0}, 0, 0, {50, 0, 50, 50} },      /* only what was drawn since */
+        { R_PASS, 0, {60, 0, 10, 10}, 1, 0, {0} },
+        { R_COPY, 1, {0}, 0, 1, {0, 0, 100, 100} },     /* written over before it is read */
+        { R_PASS, 0, {0, 80, 20, 40}, 0, 0, {0} },
+        { R_COPY, 1, {0}, 0, 0, {0, 0, 70, 100} },      /* since the last one made, inside the picture */
+        { R_COPY, 2, {0}, 0, 1, {0, 0, 100, 100} },     /* for the next frame */
+        { R_PASS, 0, {0, 0, 0, 0}, 1, 0, {0} },         /* draws nothing */
+        { R_COPY, 1, {0}, 0, 0, {0, 0, 0, 0} },
+        { R_PASS, 0, {0, 0, 5, 5}, 1, 0, {0} },
+        { R_PASS, 2, {0, 0, 5, 5}, 1, 1, {0} },
+    };
+    enum { N = SDL_arraysize(want) };
+    static RecItem items[N];
+    static Op ops[N * 2];
+    static Rec r;
+    SDL_GPUTextureSamplerBinding b = { copy, NULL };
+    int i;
+    r.items = items; r.nitems = N; r.ops = ops; r.arena = (uint8_t *)&b; r.final.tex = scene;
+    for (i = 0; i < N; i++) {
+        items[i].kind = (uint8_t)want[i].kind;
+        items[i].color = want[i].to == 0 ? scene : want[i].to == 1 ? copy : spare;
+        items[i].op0 = (size_t)i * 2;
+        if (want[i].kind == R_COPY) {
+            items[i].depth = scene; items[i].w = items[i].h = 100; items[i].over = 1;
+            items[i].part = (SDL_Rect){0, 0, 100, 100};
+            continue;
+        }
+        items[i].nops = 2;
+        ops[i * 2].kind = want[i].reads ? OP_SAMPLERS : OP_PIPE; ops[i * 2].b = 1;
+        ops[i * 2 + 1].kind = OP_DRAW; ops[i * 2 + 1].sc = want[i].sc;
+    }
+    rec_unseen(&r);
+    rec_trim(&r);
+    for (i = 0; i < N; i++) {
+        CHECK(items[i].unseen == want[i].unseen);
+        if (want[i].kind == R_COPY) {
+            CHECK(items[i].part.w == want[i].part.w && items[i].part.h == want[i].part.h);
+            CHECK(!want[i].part.w || (items[i].part.x == want[i].part.x && items[i].part.y == want[i].part.y));
+        }
+    }
+    puts("PASS: a frame in between copies what was drawn since and leaves out what is not seen");
+}
+
 /* CPU writes to a target reach it: a picture at the next kick, a single pixel by the next frame. */
 static void test_surface_probe(void)
 {
@@ -668,6 +720,7 @@ int main(int argc, char **argv)
     else if (!strcmp(argv[1], "aa_extent")) test_aa_extent();
     else if (!strcmp(argv[1], "texture_probe")) test_texture_probe();
     else if (!strcmp(argv[1], "surface_probe")) test_surface_probe();
+    else if (!strcmp(argv[1], "replay_trim")) test_replay_trim();
     else if (!strcmp(argv[1], "surface_chain")) test_surface_chain();
     else if (!strcmp(argv[1], "ps_reset")) test_ps_reset();
     else if (!strcmp(argv[1], "overlay_upload")) test_overlay_upload();
