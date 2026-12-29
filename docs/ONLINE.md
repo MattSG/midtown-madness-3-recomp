@@ -33,7 +33,7 @@ through a public relay, which adds some delay. Traffic is encrypted end to end.
 - Anyone with the code can join, and players' internet addresses are visible to
   each other. To get a new code, clear the box and choose Host again.
 
-The builder does not include `mm3_link` yet. For now, [build from source](../README.md#build-and-play)
+The builder does not include `mm3_link` yet. For now, [build from source](../CONTRIBUTING.md#building-from-source)
 with Rust installed, and run `cargo build --release` in `link/` before building the game.
 It has been tested with two copies of the game on one PC, not yet between two homes.
 
