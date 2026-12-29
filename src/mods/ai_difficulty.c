@@ -35,7 +35,7 @@
  * at car+0x94 (1.0; the scripts' playerSpeedCoeff / playerBrakeCoeff set
  * them, sub_00218067 / sub_0021803C; retail checkpoint races boost behind
  * opponents with 1.25-1.5). The AI's vehicle is AI+0x28 (the vehicle
- * interface, vtable 0x383768, +8 the car). Whatever the scripts set is kept
+ * interface, vtable 0x384C80, the human player's 0x383768; +8 the car). Whatever the scripts set is kept
  * as the base and the level's factor applied on top. */
 extern void sub_0014194C_original(void);
 
@@ -43,7 +43,8 @@ extern void sub_0014194C_original(void);
  * Only race opponents run the Normal state below: traffic and police never reach it. */
 #define RACE_AI_VTABLE 0x0037FCA0u
 #define RACE_AI_VTABLE_OTHER 0x0037FAB0u
-#define VEHICLE_VTABLE 0x00383768u
+#define VEHICLE_VTABLE 0x00383768u      /* a human player's */
+#define AI_VEHICLE_VTABLE 0x00384C80u   /* an opponent's */
 
 typedef struct {
     float engine, brake, decel, corner, catch_up;
@@ -162,7 +163,7 @@ void sub_0014194C(void)
     }
     f = factors(level);
     vehicle = MEM32(ai + 0x28u);
-    if (guest(vehicle) && MEM32(vehicle) == VEHICLE_VTABLE && guest(car = MEM32(vehicle + 8u))) {
+    if (guest(vehicle) && (MEM32(vehicle) == AI_VEHICLE_VTABLE || MEM32(vehicle) == VEHICLE_VTABLE) && guest(car = MEM32(vehicle + 8u))) {
         is_player = own_car(car);
         if (!is_player) car_factors(car, &f);
     }

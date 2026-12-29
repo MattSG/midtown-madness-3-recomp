@@ -152,7 +152,7 @@ Visual and gameplay fixes are on by default; cheats and developer features are o
 | Collision cell guard | Fix a broken Paris collision cell (required) |
 | Rental mission / Old-film fixes | Fix original game bugs |
 | Unlock cars, paints, races | Cheats, separately or together (off) |
-| Time limits, Opponents' difficulty, Car damage | Tune difficulty (off) |
+| Time limits, Opponents' difficulty, Opponents never finish, Car damage | Tune difficulty (off) |
 | Auto-activate Easter egg | Keep the old-film, cartoon or sketch effect on in Cruise (off) |
 | Hold the race | F2 freezes the race (off; not in System Link) |
 

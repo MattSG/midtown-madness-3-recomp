@@ -190,6 +190,8 @@ struct Option {
     bool shown = true; /* computed by options_changed */
     bool hit = true;   /* matches the search (search_changed) */
     Rml::String where; /* its section's label, shown beside a search result */
+    bool first = true, last = true;   /* ends of its card (update_edges), in a section and in search results */
+    bool sfirst = true, slast = true;
 };
 
 /* A key for a pad input (RECOMP_KEYMAP, defaults from
@@ -202,6 +204,7 @@ struct Bind {
     Rml::String env = "RECOMP_KEYMAP";
     bool dev = false;
     bool hit = true;   /* matches the search (search_changed) */
+    bool first = true, last = true, sfirst = true, slast = true;
 };
 
 Rml::Vector<Option> g_options = {
@@ -364,12 +367,12 @@ int g_type = -1; /* a text option whose field takes the keyboard next update */
 const char kDocument[] = R"RML(
 <rml><head><title>Midtown Madness 3</title><style>
 body { width: 100%; height: 100%; font-family: Segoe UI; font-size: 14dp; color: #e6e7ea;
-       background-color: #14171c; display: flex; flex-direction: row; }
+       background-color: #101216; display: flex; flex-direction: row; }
 div, h1, h2 { display: block; }
 
 /* Sidebar: brand, sections, a skyline, then Play. */
-#side { flex: 0 0 272dp; width: 272dp; display: flex; flex-direction: column; background-color: #0c0e11;
-        border-right: 1dp #ffffff0d; }
+#side { flex: 0 0 272dp; width: 272dp; display: flex; flex-direction: column; background-color: #0b0c0f;
+        border-right: 1dp #ffffff12; }
 /* The wordmark: MIDTOWN tracked out to sit exactly over a larger MADNESS, a tall slanted 3 badge spanning
    both lines, and speed stripes under the words. Sizes are in em, so the splash scales the whole lockup with
    one font-size. */
@@ -394,21 +397,21 @@ div, h1, h2 { display: block; }
 .logo .stripes div:nth-child(2) { width: 70%; margin-left: 0.25em; opacity: 0.6; }
 .logo .stripes div:nth-child(3) { width: 40%; margin-left: 0.5em; opacity: 0.3; }
 .tag { margin-top: 10dp; font-size: 11dp; letter-spacing: 3dp; color: #6c717c; text-transform: uppercase; }
-#nav { padding: 6dp 14dp; }
-.nav { display: flex; align-items: center; height: 40dp; padding: 0dp 14dp; margin-bottom: 2dp; border-radius: 7dp;
-       color: #8a8f9a; font-size: 15dp; cursor: pointer; transition: background-color color 0.12s cubic-out; }
-.nav:hover { color: #ffffff; background-color: #15181d; }
+#nav { padding: 4dp 14dp; }
+.nav { display: flex; align-items: center; height: 38dp; padding: 0dp 14dp; margin-bottom: 2dp; border-radius: 8dp;
+       color: #7d828d; font-size: 14dp; cursor: pointer; transition: background-color color 0.12s cubic-out; }
+.nav:hover { color: #e6e7ea; background-color: #ffffff0a; }
 .nav .mark { width: 3dp; height: 0dp; margin-right: 12dp; border-radius: 2dp; background-color: #e8a33d;
              transition: height 0.18s cubic-out; }
-.nav.on { color: #ffffff; background-color: #191c22; }
+.nav.on { color: #ffffff; background-color: #ffffff12; }
 .nav.on .mark { height: 18dp; }
-#city { position: relative; flex: 1 1 0; min-height: 0; overflow: hidden; }
+#city { position: relative; flex: 1 1 0; min-height: 0; overflow: hidden; opacity: 0.55; }
 .bld { position: absolute; bottom: 10dp; background-color: #15181e; }
 .bld.far { background-color: #111317; }
 .lit { position: absolute; width: 3dp; height: 4dp; background-color: #e8a33d99; }
 .road { position: absolute; left: 0dp; right: 0dp; bottom: 0dp; height: 10dp; background-color: #101216; }
 .dash { position: absolute; bottom: 4dp; width: 18dp; height: 2dp; background-color: #e8a33d55; }
-#actions { padding: 16dp 22dp 20dp 22dp; background-color: #0c0e11; }
+#actions { padding: 16dp 22dp 18dp 22dp; background-color: #0b0c0f; border-top: 1dp #ffffff0d; }
 #play { padding: 13dp 0dp; border-radius: 6dp; text-align: center; font-size: 17dp; font-weight: bold;
         letter-spacing: 3dp; color: #17120a; background-color: #e8a33d; cursor: pointer;
         transform: skewX(-8deg); transition: background-color 0.12s cubic-out; }
@@ -416,17 +419,18 @@ div, h1, h2 { display: block; }
 #play:hover { background-color: #f4b95c; }
 #play.off { background-color: #24272e; color: #5d616b; cursor: arrow; }
 .small { display: flex; margin-top: 10dp; }
-.ghost { flex: 1 1 0; padding: 7dp 0dp; border-radius: 6dp; text-align: center; font-size: 13dp; color: #8a8f9a;
-         cursor: pointer; transition: background-color color 0.12s cubic-out; }
-.ghost:hover { color: #ffffff; background-color: #191c22; }
+.ghost { flex: 1 1 0; padding: 7dp 0dp; margin-right: 6dp; border-radius: 7dp; text-align: center; font-size: 12dp; color: #9a9ea8;
+         border: 1dp #ffffff14; cursor: pointer; transition: background-color color 0.12s cubic-out; }
+.ghost:hover { color: #ffffff; background-color: #ffffff0f; border-color: #ffffff26; }
+.ghost:last-child { margin-right: 0dp; }
 
 /* Main: the section's title, its rows, then hints. */
 #main { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; }
-#head { display: flex; flex-direction: row; align-items: center; padding: 30dp 36dp 14dp 36dp; }
+#head { display: flex; flex-direction: row; align-items: center; padding: 28dp 36dp 16dp 36dp; border-bottom: 1dp #ffffff0d; }
 #heading { flex: 1 1 0; min-width: 0; }
 /* The search field, with its own placeholder (RmlUi inputs have none). */
 #find { position: relative; flex: 0 0 260dp; width: 260dp; margin-left: 24dp; }
-#search { display: block; box-sizing: border-box; width: 100%; padding: 8dp 12dp; border-radius: 7dp; background-color: #191c22;
+#search { display: block; box-sizing: border-box; width: 100%; padding: 8dp 12dp; border-radius: 8dp; background-color: #15171c;
           border: 1dp #ffffff14; color: #e6e7ea; font-size: 13dp; cursor: text; }
 #search:hover { border-color: #ffffff26; }
 #search:focus { border-color: #e8a33d; }
@@ -434,29 +438,31 @@ div, h1, h2 { display: block; }
 #find-ph { left: 13dp; }
 #find-key { right: 12dp; font-size: 11dp; padding-top: 1dp; }
 .where { margin-left: 10dp; font-size: 11dp; letter-spacing: 1dp; color: #e8a33d; text-transform: uppercase; }
-h1 { font-size: 28dp; font-weight: bold; color: #ffffff; }
-#sub { margin-top: 4dp; font-size: 13dp; color: #80848f; }
-#list { flex: 1 1 0; min-height: 0; padding: 4dp 30dp 18dp 36dp; overflow-y: auto; }
-h2 { margin: 20dp 2dp 8dp 2dp; font-size: 11dp; font-weight: bold; letter-spacing: 2dp; color: #e8a33d;
+h1 { font-size: 24dp; font-weight: bold; color: #ffffff; }
+#sub { margin-top: 3dp; font-size: 13dp; color: #7d828d; }
+#list { flex: 1 1 0; min-height: 0; padding: 14dp 30dp 18dp 36dp; overflow-y: auto; }
+h2 { margin: 22dp 2dp 8dp 2dp; font-size: 11dp; font-weight: bold; letter-spacing: 1.5dp; color: #7d828d;
      text-transform: uppercase; }
-.opt { display: flex; align-items: center; min-height: 34dp; padding: 12dp 16dp; margin-bottom: 6dp; border-radius: 8dp;
-       background-color: #191c22; border: 1dp #00000000; transition: background-color 0.12s cubic-out; }
-.opt:hover { background-color: #1d2027; }
-.opt.focus { background-color: #20242c; border-color: #e8a33d88; }
-.opt.compact { min-height: 24dp; padding-top: 7dp; padding-bottom: 7dp; margin-bottom: 4dp; }
+.opt { display: flex; align-items: center; min-height: 34dp; padding: 12dp 18dp; margin-bottom: 0dp; border-radius: 0dp;
+       background-color: #15171c; border: 1dp #ffffff0d; border-top-width: 0dp; transition: background-color 0.12s cubic-out; }
+.opt.first { border-top-width: 1dp; border-top-left-radius: 10dp; border-top-right-radius: 10dp; }
+.opt.last { border-bottom-left-radius: 10dp; border-bottom-right-radius: 10dp; }
+.opt:hover { background-color: #181b21; border-color: #ffffff1a; }
+.opt.focus { background-color: #1b1e25; border-color: #e8a33d99; }
+.opt.compact { min-height: 24dp; padding-top: 7dp; padding-bottom: 7dp; }
 .text { flex: 1 1 0; min-width: 0; padding-right: 18dp; }
-.label { font-size: 14dp; color: #f0f1f3; }
-.hint { margin-top: 3dp; font-size: 12dp; color: #80848f; }
+.label { font-size: 14dp; color: #eceef1; }
+.hint { margin-top: 2dp; font-size: 12dp; color: #747985; }
 .fixed { font-size: 13dp; color: #80848f; }
 input.field { flex: 0 0 220dp; width: 220dp; padding: 6dp 10dp; border-radius: 6dp; background-color: #111317;
               border: 1dp #ffffff14; color: #e6e7ea; font-size: 13dp; cursor: text; }
 input.field:focus { border-color: #e8a33d; }
 .opt.focus input.field { border-color: #e8a33d88; }
-.seg { flex: 0 1 auto; padding: 3dp; border-radius: 7dp; background-color: #111317; text-align: right; }
+.seg { flex: 0 1 auto; padding: 3dp; border-radius: 8dp; background-color: #0e1013; border: 1dp #ffffff0d; text-align: right; }
 .seg .btn { display: inline-block; padding: 5dp 11dp; border-radius: 5dp; font-size: 13dp; color: #8a8f9a;
             cursor: pointer; transition: background-color color 0.12s cubic-out; }
 .seg .btn:hover { color: #ffffff; background-color: #20242c; }
-.seg .btn.on { background-color: #2d323c; color: #ffffff; }
+.seg .btn.on { background-color: #2a2e37; color: #ffffff; }
 .opt.focus .seg .btn.on, .seg .btn.on:hover { background-color: #e8a33d; color: #17120a; }
 .switch { position: relative; flex: 0 0 42dp; width: 42dp; height: 24dp; border-radius: 12dp; background-color: #2a2e36;
           cursor: pointer; transition: background-color 0.15s cubic-out; }
@@ -464,15 +470,15 @@ input.field:focus { border-color: #e8a33d; }
                 background-color: #9a9ea8; transition: left background-color 0.15s cubic-out; }
 .switch.on { background-color: #e8a33d; }
 .switch.on .knob { left: 21dp; background-color: #ffffff; }
-.key { min-width: 130dp; padding: 5dp 12dp; border-radius: 6dp; text-align: center; font-size: 13dp;
-       background-color: #111317; border: 1dp #ffffff14; cursor: pointer; }
+.key { min-width: 110dp; padding: 5dp 12dp; border-radius: 7dp; text-align: center; font-size: 13dp;
+       background-color: #0e1013; border: 1dp #ffffff14; cursor: pointer; }
 .key:hover, .opt.focus .key { border-color: #e8a33d; color: #ffffff; }
 .key.none { color: #5d616b; }
-#foot { display: flex; align-items: center; min-height: 22dp; padding: 12dp 36dp; border-top: 1dp #ffffff0d;
-        background-color: #111317; }
+#foot { display: flex; align-items: center; min-height: 22dp; padding: 12dp 36dp; border-top: 1dp #ffffff12;
+        background-color: #0e1013; }
 .hints { flex: 1 1 auto; font-size: 12dp; color: #8a8f9a; }
-.glyph { display: inline-block; min-width: 12dp; padding: 1dp 6dp; margin: 0dp 5dp 0dp 14dp; border-radius: 4dp;
-         background-color: #262a32; color: #e6e7ea; font-size: 11dp; font-weight: bold; text-align: center; }
+.glyph { display: inline-block; min-width: 12dp; padding: 1dp 6dp; margin: 0dp 4dp 0dp 10dp; border-radius: 4dp;
+         background-color: #1c1f26; border: 1dp #ffffff14; color: #c9ccd3; font-size: 11dp; font-weight: bold; text-align: center; }
 .glyph.first { margin-left: 0dp; }
 .glyph.pair { margin-left: 2dp; }
 #status { flex: 0 1 auto; font-size: 12dp; color: #e8a33d; text-align: right; }
@@ -521,7 +527,7 @@ scrollbarvertical sliderbar { background-color: #2f333c; border-radius: 3dp; }
     <div id="list">
       <div data-for="o, i : options"><div data-if="(searching ? o.hit : o.page == tab) && o.shown" data-attr-id="'o' + i">
         <h2 data-if="o.header != '' && !searching">{{ o.header }}</h2>
-        <div class="opt" data-class-focus="fo == i">
+        <div class="opt" data-class-focus="fo == i" data-class-first="searching ? o.sfirst : o.first" data-class-last="searching ? o.slast : o.last">
           <div class="text"><div class="label">{{ o.label }}<span class="where" data-if="searching">{{ o.where }}</span></div><div class="hint" data-if="o.hint != ''">{{ o.hint }}</div></div>
           <div class="fixed" data-if="o.fixed">{{ o.choices[0].label }}</div>
           <input class="field" type="text" data-if="o.text" data-value="o.value"/>
@@ -533,7 +539,7 @@ scrollbarvertical sliderbar { background-color: #2f333c; border-radius: 3dp; }
       <div data-if="searching || tab == 4">
         <div data-for="b, i : binds"><div data-if="(dev || !b.dev) && (!searching || b.hit)" data-attr-id="'b' + i">
           <h2 data-if="b.header != '' && !searching">{{ b.header }}</h2>
-          <div class="opt compact" data-class-focus="fb == i">
+          <div class="opt compact" data-class-focus="fb == i" data-class-first="searching ? b.sfirst : b.first" data-class-last="searching ? b.slast : b.last">
             <div class="text label">{{ b.label }}<span class="where" data-if="searching">Controls</span></div>
             <div class="key" data-class-none="b.vk == 0" data-event-click="rebind(i)">{{ b.key }}</div>
           </div>
@@ -544,7 +550,7 @@ scrollbarvertical sliderbar { background-color: #2f333c; border-radius: 3dp; }
       <div class="hints" data-if="!pad"><span class="glyph first">Up</span><span class="glyph pair">Down</span>Move<span
         class="glyph">Left</span><span class="glyph pair">Right</span>Change<span class="glyph">Tab</span>Section<span
         class="glyph">F11</span>Fullscreen<span class="glyph">Ctrl+F</span>Search<span class="glyph">Enter</span>Play<span
-        class="glyph">Esc</span>{{ searching ? 'Clear search' : 'Quit' }}</div>
+        class="glyph">Esc</span>{{ searching ? 'Clear' : 'Quit' }}</div>
       <div class="hints" data-if="pad"><span class="glyph first">LB</span><span class="glyph pair">RB</span>Section<span
         class="glyph">A</span>Change<span class="glyph">Y</span>Defaults<span class="glyph">Back</span>Quit<span
         class="glyph">Start</span>Play</div>
@@ -701,11 +707,45 @@ bool option_on(const Rml::String &env)
     return false;
 }
 
+/* Rows of a section share one card: mark each row that opens or closes one. A new
+ * header starts a card; search results are a single card. */
+void update_edges()
+{
+    struct Ref { bool *first, *last, *sfirst, *slast; const Rml::String *header; int page; bool shown, hit; };
+    Rml::Vector<Ref> v;
+    for (Option &o : g_options)
+        v.push_back({&o.first, &o.last, &o.sfirst, &o.slast, &o.header, o.page, o.shown, o.shown && o.hit});
+    for (Bind &b : g_binds)
+        v.push_back({&b.first, &b.last, &b.sfirst, &b.slast, &b.header, SECTION_CONTROLS, g_dev || !b.dev, (g_dev || !b.dev) && b.hit});
+    const Ref *prev = nullptr, *sprev = nullptr;
+    bool prev_bind = false;
+    int n = 0;
+    for (const Ref &r : v) {
+        const bool bind = n++ >= (int)g_options.size();
+        if (r.shown) {
+            const bool open = !prev || prev->page != r.page || !r.header->empty() || (bind && !prev_bind);
+            *r.first = open;
+            if (prev && open) *prev->last = true;
+            *r.last = true;
+            if (prev && !open) *prev->last = false;
+            prev = &r;
+            prev_bind = bind;
+        }
+        if (r.hit) {
+            *r.sfirst = !sprev;
+            *r.slast = true;
+            if (sprev) *sprev->slast = false;
+            sprev = &r;
+        }
+    }
+}
+
 void options_changed()
 {
     g_dev = option_on(mm3_mods[MM3_MOD_DEV_TOOLS].env);
     for (Option &o : g_options)
         o.shown = (g_dev || !o.dev) && (o.needs.empty() || option_on(o.needs));
+    update_edges();
     if (!g_dev && g_sections[g_tab].dev)
         g_tab = 0;
     if (g_model) {
@@ -755,7 +795,7 @@ void add_mod_options()
                      MM3_MOD_FULL_DETAIL_CARS, -1}},
         {"Frame rate", {MM3_MOD_FRAMERATE, MM3_MOD_INTERP, MM3_MOD_TICK60, -1}},
         {"Controls", {MM3_MOD_MENU_MOUSE, MM3_MOD_KEYBOARD_DRIVING, -1}},
-        {"Gameplay", {MM3_MOD_SKIP_INTRO, MM3_MOD_TIME_LIMITS, MM3_MOD_AI_DIFFICULTY, MM3_MOD_DAMAGE,
+        {"Gameplay", {MM3_MOD_SKIP_INTRO, MM3_MOD_TIME_LIMITS, MM3_MOD_AI_DIFFICULTY, MM3_MOD_STOP_FINISH, MM3_MOD_DAMAGE,
                       MM3_MOD_PAUSE_HOLD, -1}},
         {"Unlocks and Easter eggs", {MM3_MOD_UNLOCK_ALL, MM3_MOD_UNLOCK_CARS, MM3_MOD_UNLOCK_PAINTS,
                                      MM3_MOD_UNLOCK_RACES, MM3_MOD_AUTO_EASTER_EGG, -1}},
@@ -1143,6 +1183,7 @@ void search_changed()
     }
     for (Bind &b : g_binds)
         b.hit = matches(lower(b.label + " " + b.header + " " + b.key + " " + g_sections[SECTION_CONTROLS].label));
+    update_edges();
     if (g_model) {
         g_model.DirtyVariable("options");
         g_model.DirtyVariable("binds");
@@ -1455,6 +1496,10 @@ bool bind_model(Rml::Context *ctx)
         o.RegisterMember("text", &Option::text);
         o.RegisterMember("shown", &Option::shown);
         o.RegisterMember("hit", &Option::hit);
+        o.RegisterMember("first", &Option::first);
+        o.RegisterMember("last", &Option::last);
+        o.RegisterMember("sfirst", &Option::sfirst);
+        o.RegisterMember("slast", &Option::slast);
         o.RegisterMember("where", &Option::where);
     }
     m.RegisterArray<Rml::Vector<Option>>();
@@ -1465,6 +1510,10 @@ bool bind_model(Rml::Context *ctx)
         b.RegisterMember("key", &Bind::key);
         b.RegisterMember("dev", &Bind::dev);
         b.RegisterMember("hit", &Bind::hit);
+        b.RegisterMember("first", &Bind::first);
+        b.RegisterMember("last", &Bind::last);
+        b.RegisterMember("sfirst", &Bind::sfirst);
+        b.RegisterMember("slast", &Bind::slast);
     }
     m.RegisterArray<Rml::Vector<Bind>>();
     m.Bind("options", &g_options);

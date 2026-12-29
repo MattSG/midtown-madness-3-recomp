@@ -34,7 +34,7 @@ int main(void)
     MEM32(AI) = RACE_AI_VTABLE;
     MEM32(AI + 0x94) = PERSONALITY;
     MEM32(AI + 0x28) = VEHICLE;
-    MEM32(VEHICLE) = VEHICLE_VTABLE;
+    MEM32(VEHICLE) = 0x00384C80u;   /* what a race opponent has in the running game */
     MEM32(VEHICLE + 8) = CAR;
     MEMF(CAR + 0x90) = 1.0f;      /* engine factor the scripts set */
     MEMF(CAR + 0x94) = 1.0f;      /* brake factor */
