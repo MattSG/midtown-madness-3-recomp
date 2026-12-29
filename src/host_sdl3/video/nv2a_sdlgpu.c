@@ -471,6 +471,7 @@ static uint32_t vertex_hash(const uint8_t *p, size_t n)
 typedef enum { OP_PIPE, OP_VUNI, OP_FUNI, OP_SAMPLERS, OP_DRAWI, OP_DRAW } OpKind;
 typedef struct {
     uint8_t kind, slot, pin;   /* pin: lamp flares (see draw_ub, lights_blend) */
+    uint8_t still;                  /* its vertices are those of the frame before (draw_ub) */
     uint32_t a, b, c;               /* draw: count, first; uniform: arena offset, size */
     uint32_t vstart, vlen, vcpu;    /* kept frames: a draw's vertex bytes, in the ring and a CPU copy; c their hash */
     SDL_GPUGraphicsPipeline *pipe;
@@ -492,6 +493,8 @@ typedef struct {
     int open;
 } Batch;
 static _Thread_local Batch s_b;
+/* What the last guest draw set up is still what the open batch ends with (see setup_pipeline). */
+static _Thread_local int s_setup_kept;
 
 static void *arena_push(const void *data, size_t bytes, uint32_t *offset)
 {
@@ -524,6 +527,7 @@ static Op *op_add(OpKind kind)
     o = &s_b.ops[s_b.nops++];
     memset(o, 0, sizeof *o);
     o->kind = (uint8_t)kind;
+    if (kind == OP_PIPE || kind == OP_FUNI || kind == OP_SAMPLERS) s_setup_kept = 0;
     return o;
 }
 
@@ -626,6 +630,7 @@ static void rec_mip_blit(const SDL_GPUBlitInfo *blit);
 static void rec_mips(SDL_GPUTexture *tex);
 static void rec_invalidate(void);
 static uint8_t *rec_reserve_vertices(uint32_t bytes, uint32_t *offset);
+static const uint8_t *rec_vertices(uint32_t offset);
 static void flush_batch(void);
 
 /* Presenting, write-back and anything else that is not the title's frame goes between these: what the
@@ -654,12 +659,13 @@ static void flush_batch(void)
     SDL_GPUViewport vp;
     SDL_Rect sc;
     SDL_FColor blend;
-    int vp_set = 0, sc_set = 0, blend_set = 0, ref_set = -1;
+    int vp_set = 0, sc_set = 0, blend_set = 0, ref_set = -1, ub = 0;
     size_t i;
     if (!s_b.open) return;
     /* Texture uploads may leave a copy pass open before a target change. */
     copy_end();
     s_b.open = 0;
+    s_setup_kept = 0;
     if (!s_b.nops && !s_b.color_clear && !s_b.depth_clear) goto reset;
     if (!(c = cmd())) goto reset;
     if (s_b.v1 > s_b.v0 || s_b.i1 > s_b.i0) {
@@ -704,7 +710,8 @@ static void flush_batch(void)
                 SDL_BindGPUGraphicsPipeline(rp, o->pipe);
                 pipe = o->pipe;
             }
-            if (o->a) {          /* the uber vertex shader's data */
+            if (o->a && !ub) {   /* the uber vertex shader's data: nothing else in a pass binds buffers */
+                ub = 1;
                 SDL_GPUBufferBinding ib = { s_ibuf, 0 };
                 SDL_BindGPUVertexStorageBuffers(rp, 0, &s_vbuf, 1);
                 SDL_BindGPUIndexBuffer(rp, &ib, SDL_GPU_INDEXELEMENTSIZE_32BIT);
@@ -1306,6 +1313,13 @@ static int pipe_key_valid(const PipeKey *k)
         k->blend_enable <= 1 && k->write_mask <= 15 && isfinite(k->slope);
 }
 
+/* What the title is known to draw with: a machine that has not built these yet would stop for some 20 ms at each, the
+ * first smoke or the first crash of a race. */
+static const PipeKey s_pipe_known[] = {
+#include "nv2a_pipe_keys.inc"
+};
+SDL_COMPILE_TIME_ASSERT(pipe_keys, sizeof(PipeKey) == 36);     /* changed: make the list again */
+
 /* Build the listed pipelines, then keep the file open to append new ones. */
 static void pipe_list_load(void)
 {
@@ -1314,6 +1328,7 @@ static void pipe_list_load(void)
     char path[1100];
     FILE *f;
     unsigned built = 0, rejected = 0, records = 0;
+    size_t i;
     uint64_t start = SDL_GetTicksNS();
     if (!pipe_list_path(path, sizeof path)) return;
     memset(&want, 0, sizeof want);
@@ -1342,8 +1357,10 @@ static void pipe_list_load(void)
         fclose(s_pipe_list);
         s_pipe_list = NULL;
     }
-    if (records)
-        fprintf(stderr, "[SDLGPU] %u saved pipelines built in %.0f ms (%u rejected)\n",
+    for (i = 0; i < SDL_arraysize(s_pipe_known); i++)       /* those it has are found, new ones are saved */
+        if (pipe_key_valid(&s_pipe_known[i]) && pipeline(&s_pipe_known[i])) ++built;
+    if (built)
+        fprintf(stderr, "[SDLGPU] %u saved and known pipelines built in %.0f ms (%u rejected)\n",
                 built, (double)(SDL_GetTicksNS() - start) / 1e6, rejected);
 }
 
@@ -1850,6 +1867,7 @@ typedef struct {
     int cpu_present_pending;
     uint32_t synced_frame, used_frame;
     uint32_t compared_frame, steady;    /* last whole compare with guest memory; compares in a row without a CPU write */
+    uint64_t probe;                     /* of a steady swizzled target's guest memory (texture_probe) */
     uint32_t seq, allocation;
 } Surface;
 
@@ -2014,6 +2032,9 @@ static size_t s_sync_cap;
 #define SURFACE_STEADY_FRAMES 60
 #define SURFACE_PROBE_ROWS 8
 
+#define TEX_PROBE_MIN 4096u
+static uint64_t texture_probe(const uint8_t *p, size_t n);
+
 /* CPU writes to a surface's guest memory, merged over what the GPU drew (see
  * surface_sync_impl in nv2a_d3d11.c). */
 static void surface_sync_impl(Surface *s, int force)
@@ -2021,6 +2042,7 @@ static void surface_sync_impl(Surface *s, int force)
     uint32_t rowb = s->w * s->bpp, y, x, x0 = 0xFFFFFFFFu, x1 = 0, y0 = 0xFFFFFFFFu, y1 = 0;
     uint32_t pitch;
     size_t bytes = (size_t)rowb * s->h, count = (size_t)s->w * s->h;
+    int whole = force || s_texture_cache_reference || s->compared_frame != s_frame || s->steady < SURFACE_STEADY_FRAMES;
     uint32_t *px, *mask;
     const uint8_t *g;
     SDL_GPUTexture *img, *msk = NULL;
@@ -2029,12 +2051,15 @@ static void surface_sync_impl(Surface *s, int force)
         return;
     if (!force && s->synced_frame == s_epoch)
         return;
+    /* A swizzled one is put in rows whole to compare any of it: its later kicks probe it as it lies. */
+    if (!whole && s->shadow && s->swizzled && bytes >= TEX_PROBE_MIN && texture_probe(guest(s->va), bytes) == s->probe) {
+        s->synced_frame = s_epoch;
+        return;
+    }
     s->synced_frame = s_epoch - 1;
     g = surface_guest_rows(s, &pitch);
     if (!g) return;
     if (s->shadow) {
-        int whole = force || s_texture_cache_reference || s->compared_frame != s_frame ||
-                    s->steady < SURFACE_STEADY_FRAMES;
         for (y = 0; y < s->h; y += whole ? 1 : SURFACE_PROBE_ROWS)
             if (memcmp(g + (size_t)y * pitch, s->shadow + (size_t)y * rowb, rowb))
                 break;
@@ -2042,6 +2067,7 @@ static void surface_sync_impl(Surface *s, int force)
             if (whole && s->compared_frame != s_frame) {
                 s->compared_frame = s_frame;
                 if (s->steady < SURFACE_STEADY_FRAMES) s->steady++;
+                if (s->swizzled && bytes >= TEX_PROBE_MIN) s->probe = texture_probe(guest(s->va), bytes);
             }
             s->synced_frame = s_epoch;
             return;
@@ -2397,7 +2423,6 @@ static SDL_GPUTextureFormat texture_host_format(const NvD3DTexture *t, const Tex
  * of a few bytes to a so far constant texture, seen by the next frame's full hash instead.
  * ponytail: sampling. Write-watched guest RAM would be exact and cheaper, but the memory layout maps views. */
 #define TEX_STEADY_FRAMES 8
-#define TEX_PROBE_MIN 4096u
 
 static uint64_t texture_probe(const uint8_t *p, size_t n)
 {
@@ -2832,8 +2857,15 @@ static int setup_pipeline(const NvD3DState *st, int topology, Surface **out_s,
     PSBorder pb;
     SDL_GPUTexture *srv[13] = { 0 };
     void *smp[4] = { 0 };
-    int cull = 0, bias = 0, flare_depth = draw_forces_depth(st), wdepth;
-    s_draw_pin = flare_depth;
+    int cull = 0, bias = 0, flare_depth, wdepth, own = 1;
+    /* About half the draws have the state of the one before. What that set up holds while its batch is open and
+     * no new push-buffer kick (s_epoch) may have followed a CPU write to a texture. */
+    static struct { NvD3DState st; Surface *s; uint32_t epoch, gw, gh, zmax; int topology; } kept;
+    if (s_setup_kept && kept.epoch == s_epoch && kept.topology == topology && !memcmp(&kept.st, st, sizeof *st)) {
+        *out_s = kept.s; *out_gw = kept.gw; *out_gh = kept.gh; *out_zmax = kept.zmax;
+        return 1;
+    }
+    s_draw_pin = flare_depth = draw_forces_depth(st);
     float slope = 0, bf[4];
     PipeKey k;
     SDL_GPUGraphicsPipeline *pipe;
@@ -2869,6 +2901,7 @@ static int setup_pipeline(const NvD3DState *st, int topology, Surface **out_s,
             if (!depth_y16(zt)) return 0;
             /* bind_targets changes recency; sample the view converted here. */
             texture_depth[n] = zt;
+            own = 0;
             continue;
         }
         rt = surface_find(phys(t->addr));
@@ -2913,6 +2946,7 @@ static int setup_pipeline(const NvD3DState *st, int topology, Surface **out_s,
             pc.tex_scale[n][1] = 1.0f / (float)zt->h;
         } else if (rt) {
             surface_sync(rt, 0);
+            if (rt == s) own = 0;
             view = rt == s ? feedback_copy(rt) : rt->tex;
             if (t->color == 0x35 && rt->bpp == 4 && rt->y16) {
                 view = rt->y16;
@@ -3128,6 +3162,11 @@ static int setup_pipeline(const NvD3DState *st, int topology, Surface **out_s,
     *out_gw = gw;
     *out_gh = gh;
     *out_zmax = zf == 1 ? 0xFFFFu : 0xFFFFFFu;
+    /* Not a draw that reads its own target or a depth buffer: the next one must see what this one drew. */
+    if ((s_setup_kept = own) != 0) {
+        kept.st = *st; kept.topology = topology; kept.epoch = s_epoch;
+        kept.s = s; kept.gw = gw; kept.gh = gh; kept.zmax = *out_zmax;
+    }
     return 1;
 }
 
@@ -3389,6 +3428,7 @@ uint32_t nv2a_d3d_zpass_read(void)
 /* ------------------------------------------- vertex processing on the GPU */
 
 static uint32_t s_zero_block[4];
+static int particle_draw(const UbConsts *u);
 
 static void (*s_draw_hook)(const NvD3DState *);
 /* Called ahead of every guest draw; the hook may use nv2a_sdlgpu_host_draw_replayable. */
@@ -3454,7 +3494,11 @@ void nv2a_d3d_draw_ub(const NvD3DState *st, int topology, const NvD3DAttrib attr
     int use_dx = 0;
     int64_t t_draw;
     uint32_t vhash = 0, vcpu = 0;
-    const uint8_t *vbytes = NULL;
+    uint32_t vstart, vlen = 0, still = 0;
+    /* Where each draw's vertices went. Split screen draws the same buildings for every player: 14 of the 20 MB a
+     * step were vertices the same command buffer held already. Shared only by draws whose vertices were these the
+     * frame before too, as those that move are blended where they lie (rec_vblend). */
+    static struct { uint64_t key; uint32_t hash, flip, cmd, vstart, vcpu, still; } sent[8192], *was = NULL;
 
     if (!nv2a_d3d_init() || !ni || hi < lo || ib_bytes > IB_BYTES)
         return;
@@ -3530,22 +3574,41 @@ void nv2a_d3d_draw_ub(const NvD3DState *st, int topology, const NvD3DAttrib attr
         return;
     if (!(p = ring_reserve(s_vtb, &s_vmap, &s_vpos, &s_vcmd, VB_BYTES, total + (use_dx ? count * 4 : 0))))
         return;
+    vstart = s_vpos;
+    if (rec_on() && !use_dx && !particle_draw(&uc)) {
+        uint64_t key = hash_mem((const uint8_t *)grp, ngrp * sizeof *grp) ^ ((uint64_t)lo << 32 | count) * 0x9E3779B97F4A7C15ull;
+        was = &sent[(key ^ key >> 32) & 8191];
+        if (was->key != key) { memset(was, 0, sizeof *was); was->key = key; }
+        else if (was->still && was->flip == s_flips && was->cmd == s_cmd_serial) {
+            const uint8_t *held = rec_vertices(was->vcpu);
+            for (i = 0; i < ngrp; i++) {
+                uint32_t bytes = (grp[i].stride ? (count - 1) * grp[i].stride : 0) + grp[i].span;
+                if (memcmp(held, grp[i].base + (size_t)lo * grp[i].stride, bytes)) break;
+                held += (bytes + 15) & ~15u;
+            }
+            if (i == ngrp) { vstart = was->vstart; vcpu = was->vcpu; vhash = was->hash; vlen = total; still = 1; }
+        }
+    }
     {
         uint32_t goff[16];
         /* While frames are kept the bytes are put together in the kept copy (ordinary memory) and copied to the
          * upload ring as one block: the ring is write-combined, too slow to read back. */
-        uint8_t *dst = rec_on() ? rec_reserve_vertices(total + (use_dx ? count * 4 : 0), &vcpu) : NULL;
+        uint8_t *dst = rec_on() && !vlen ? rec_reserve_vertices(total + (use_dx ? count * 4 : 0), &vcpu) : NULL;
         if (!dst) dst = p;
         for (i = 0; i < ngrp; i++) {
             uint32_t bytes = (grp[i].stride ? (count - 1) * grp[i].stride : 0) + grp[i].span;
-            memcpy(dst + at, grp[i].base + (size_t)lo * grp[i].stride, bytes);
-            goff[i] = s_vpos + at;
-            at += (bytes + 15) & ~15u;
+            uint32_t room = (bytes + 15) & ~15u;
+            if (!vlen) {
+                memcpy(dst + at, grp[i].base + (size_t)lo * grp[i].stride, bytes);
+                memset(dst + at + bytes, 0, room - bytes);      /* hashed too */
+            }
+            goff[i] = vstart + at;
+            at += room;
         }
         for (i = 0; i < 16; i++)
             if (attr[i].enabled && uc.at[i][2] != 0xFF)
                 uc.at[i][0] += goff[gof[i]];
-        if (s_overlay.sanitize_vertex_upload)
+        if (s_overlay.sanitize_vertex_upload && !vlen)
             for (i = 0; i < 16; ++i)
                 if (attr[i].enabled && attr[i].data && uc.at[i][2] != 0xFF)
                     s_overlay.sanitize_vertex_upload(dst + uc.at[i][0] - s_vpos, &attr[i], i, lo, count);
@@ -3555,10 +3618,15 @@ void nv2a_d3d_draw_ub(const NvD3DState *st, int topology, const NvD3DAttrib attr
             uc.info[2] = s_vpos + at;
             at += count * 4;
         }
-        if (dst != p) {
+        if (vlen) at = 0;           /* nothing sent */
+        else if (dst != p) {
             memcpy(p, dst, at);
-            vbytes = dst;
+            vlen = at;
             vhash = vertex_hash(dst, at) ^ count;
+            if (was) {
+                was->still = still = was->hash == vhash && (was->flip != s_flips || was->still);
+                was->hash = vhash; was->flip = s_flips; was->cmd = s_cmd_serial; was->vstart = vstart; was->vcpu = vcpu;
+            }
         }
     }
     if (!(p = ring_reserve(s_itb, &s_imap, &s_ipos, &s_icmd, IB_BYTES, ib_bytes)))
@@ -3600,11 +3668,12 @@ void nv2a_d3d_draw_ub(const NvD3DState *st, int topology, const NvD3DAttrib attr
          * copy through guest memory. Frame interpolation moves them, the marks in the mask and where they look
          * together (lights_blend). */
         if (dop) dop->pin = (uint8_t)s_draw_pin;
-        if (dop && vbytes) {
+        if (dop && vlen) {
             dop->c = vhash;
-            dop->vstart = s_vpos;
-            dop->vlen = at;
+            dop->vstart = vstart;
+            dop->vlen = vlen;
             dop->vcpu = vcpu;
+            dop->still = (uint8_t)still;
         }
     }
     s_vpos += (at + 255) & ~255u;
@@ -4605,7 +4674,7 @@ typedef struct {
 typedef struct { size_t op, adj; uint32_t cur, draw0, ndraw; float bend[CAMERA_ROWS]; uint64_t key[3]; int32_t partner; uint8_t reads[CSET_FLOATS / 4], keyed, lerp, paired, moved, refused; } CSet;
 /* One draw's vertex bytes: `cur` in vmem (a CPU copy), `gpu` in vbuf, `ubc` its layout in the arena; `prev`
  * in vmem the same draw's bytes a frame earlier, when they changed and can be blended. */
-typedef struct { uint64_t key; uint32_t cur, gpu, len, hash, ubc, prev; int32_t set; uint8_t blend, pin, same, solid; } VDraw;
+typedef struct { uint64_t key; uint32_t cur, gpu, len, hash, ubc, prev; int32_t set; uint8_t blend, pin, same, solid, still; } VDraw;
 
 /* A thing placed by its draw's fixed attribute values (three rows of a matrix from `row` on), and where it was. */
 typedef struct { uint32_t ubc, row; float was[12]; } Placed;
@@ -4717,6 +4786,8 @@ static uint8_t *rec_reserve_vertices(uint32_t bytes, uint32_t *offset)
     *offset = (uint32_t)at;
     return r->vmem + at;
 }
+
+static const uint8_t *rec_vertices(uint32_t offset) { return s_rec[s_rec_w].vmem + offset; }
 
 static RecItem *rec_item(Rec *r, int kind)
 {
@@ -5068,6 +5139,16 @@ static void program_reads(const Rec *r, const Op *prog_op, const UbConsts *u, co
 /* Every push of vertex-program constants in the frame, with a key for what its first draw draws: the
  * pipeline, the textures, the vertex layout, the index count and the target. Not the program or the
  * constants themselves: those are what changes. */
+/* Which player's part of a split screen a draw is for, by its scissor: 0 when that is no half or quarter. All of
+ * them draw the same things: with two cars side by side, one player's view was paired with the other's, and every
+ * second image was seen from between the two cameras. */
+static uint32_t draw_view(const Op *o)
+{
+    uint32_t x = fabsf(o->sc.w * 2 - o->vp.w) <= 4 ? 1 + (o->sc.x > 0) : 0;
+    uint32_t y = fabsf(o->sc.h * 2 - o->vp.h) <= 4 ? 1 + (o->sc.y > 0) : 0;
+    return x + 3 * y;
+}
+
 static void rec_sets(Rec *r)
 {
     size_t n, i;
@@ -5112,6 +5193,7 @@ static void rec_sets(Rec *r)
             }
             if (o->kind == OP_DRAWI && ub && open != (size_t)-1) {
                 uint64_t h = 0xCBF29CE484222325ull, layout = h;
+                uint32_t view = draw_view(o);
                 h = key_mix(h, &it->color, sizeof it->color);
                 if (pipe) h = key_mix(h, &pipe->pipe, sizeof pipe->pipe);
                 if (samp) {
@@ -5124,6 +5206,8 @@ static void rec_sets(Rec *r)
                     uint32_t k;
                     for (k = 0; k < 16; k++) { h = key_mix(h, &u->at[k][1], 12); layout = key_mix(layout, &u->at[k][1], 12); }
                 }
+                h = key_mix(h, &view, sizeof view);
+                layout = key_mix(layout, &view, sizeof view);
                 r->sets[open].key[0] = key_mix(h, &o->a, sizeof o->a);
                 r->sets[open].key[1] = h;               /* without the count: geometry culled differently */
                 r->sets[open].key[2] = key_mix(layout, &o->a, sizeof o->a);     /* drawn with other textures: a car's all change at once */
@@ -5138,7 +5222,9 @@ static void rec_sets(Rec *r)
                 uint32_t k;
                 if (!g) { r->bad = 1; return; }
                 r->vd = (VDraw *)g;
+                uint32_t view = draw_view(o);
                 h = key_mix(h, &o->a, sizeof o->a);
+                h = key_mix(h, &view, sizeof view);
                 h = key_mix(h, &o->vlen, sizeof o->vlen);
                 h = key_mix(h, &it->color, sizeof it->color);
                 if (pipe) h = key_mix(h, &pipe->pipe, sizeof pipe->pipe);
@@ -5161,6 +5247,7 @@ static void rec_sets(Rec *r)
                 v->ubc = ubc->a;
                 v->set = (int32_t)last;
                 v->pin = o->pin;
+                v->still = o->still;
             }
         }
     }
@@ -5847,12 +5934,23 @@ void nv2a_sdlgpu_tick_started(double start, double step)
      * slowly. Measured here, at every step: the flips the renderer keeps miss some, and by the gaps between
      * flips or the step clock's own periods a title that has fallen behind looks on time. */
     if (SDL_GetAtomicInt(&s_interp_on) && sp > 0) {
-        static int streak, calm;
+        static int streak, calm, was, hold = 12, began;
+        static int64_t ended, eased;
         int late;
         streak = now - st > sp ? streak + 1 : 0;
         late = streak * sp > qpf() * 4 / 15;
+        /* Late again within half a minute: they were too close where they had come back to, and stay further apart than
+         * that (`hold`) for a while. Coming all the way back, settings a little too heavy ran the title late anew
+         * every second or two. */
+        if (late && !was && ended && now - ended < 30 * qpf()) {
+            hold = s_interp_room + 8 > hold + 8 ? s_interp_room + 8 : hold + 8;
+            if (hold > 64) hold = 64;
+        }
+        was = late;
+        if (late) ended = eased = now;
+        else if (hold > 12 && now - eased > 2 * qpf()) { hold--; eased = now; }
         if (late) s_interp_room = s_interp_room + 4 > 64 ? 64 : s_interp_room + 4;
-        else s_interp_room -= s_interp_room > 12;
+        else s_interp_room -= s_interp_room > hold;
         /* Keeping frames costs too (every target the frame draws copied at each flip: 1.8 GB of them at 4x
          * scale). If steps are still late with frames in between as far apart as they go, the title gets the
          * GPU to itself for a while (frames repeat, as with the mod off), then interpolation tries again. */
@@ -5862,18 +5960,20 @@ void nv2a_sdlgpu_tick_started(double start, double step)
                 fprintf(stderr, "[INTERP] window: %d of %d steps late, room %d, flip %.2f ms after its step began, "
                         "frame %.2f ms\n", s_win_late, s_win_flips, s_interp_room,
                         (double)s_flip_avg * 1000.0 / (double)qpf(), (double)s_interp_cost * 1000.0 / (double)qpf());
-            if (s_interp_room >= 64 && s_win_late * 2 > s_win_flips && now >= s_interp_off_until) {
+            /* The whole second about that far apart, not one spent getting there. */
+            if (began > 48 && s_interp_room >= 64 && s_win_late * 2 > s_win_flips && now >= s_interp_off_until) {
                 s_interp_off_until = now + s_interp_backoff * qpf();
                 fprintf(stderr, "[INTERP] %d of %d steps late: paused for %d s (graphics settings too heavy for "
                         "frames in between)\n", s_win_late, s_win_flips, s_interp_backoff);
                 if (s_interp_backoff < 20) s_interp_backoff *= 2;
-                s_interp_room = 32;
+                s_interp_room = hold > 32 ? hold : 32;
                 calm = 0;
             }
             /* Ten seconds without trouble: it was something else on the computer. The next pause is short again. */
             if (s_win_late || now < s_interp_off_until) calm = 0;
             else if (++calm >= 10) s_interp_backoff = 5;
             s_win_late = s_win_flips = 0;
+            began = s_interp_room;
         }
     }
 }
@@ -6046,7 +6146,7 @@ static void rec_vpair(Rec *r, const Rec *p)
             const VDraw *best = NULL;
             const float *cur = (const float *)(r->vmem + v->cur);
             if (v->pin) continue;
-            if (v->same) { s_vwhy[1]++; continue; }          /* unchanged: nothing to blend */
+            if (v->same || v->still) { s_vwhy[1]++; continue; }          /* unchanged: nothing to blend */
             size_t at = j - c0, count = p1 - p0, lo, hi, q;
             float best_d = 3.0e38f;
             const UbConsts *u = (const UbConsts *)(r->arena + v->ubc);
@@ -7116,6 +7216,8 @@ static int rec_replay(Rec *r, float t)
             SDL_FColor blend;
             int vp_set = 0, sc_set = 0, blend_set = 0, ref_set = -1, ub = 0;
             int cclear = it->color_clear, dclear = it->depth_clear;
+            SDL_GPUTextureSamplerBinding seen[16], bound[16];   /* as kept, and what that is in this replay */
+            uint32_t nseen = 0;
             if ((it->color && !sc) || (it->depth && !sd)) { REPLAY_FAIL("pass-target"); return 0; }
             if (sc && sc->written != s_replay) {
                 if (!cclear) scratch_seed(c, sc);
@@ -7140,9 +7242,9 @@ static int rec_replay(Rec *r, float t)
                 switch (o->kind) {
                 case OP_PIPE:
                     if (o->pipe != pipe) { SDL_BindGPUGraphicsPipeline(rp, o->pipe); pipe = o->pipe; }
-                    ub = o->a != 0;
-                    if (ub) {
+                    if (o->a && !ub) {      /* nothing else in a pass binds buffers */
                         SDL_GPUBufferBinding ib = { r->ibuf, 0 };
+                        ub = 1;
                         SDL_BindGPUVertexStorageBuffers(rp, 0, &r->vbuf, 1);
                         SDL_BindGPUIndexBuffer(rp, &ib, SDL_GPU_INDEXELEMENTSIZE_32BIT);
                     }
@@ -7175,11 +7277,15 @@ static int rec_replay(Rec *r, float t)
                     SDL_PushGPUFragmentUniformData(c, o->slot, r->arena + o->a, o->b);
                     break;
                 case OP_SAMPLERS: {
-                    SDL_GPUTextureSamplerBinding b[16];
+                    const SDL_GPUTextureSamplerBinding *b = (const SDL_GPUTextureSamplerBinding *)(r->arena + o->a);
                     uint32_t q, nb = o->b < 16 ? o->b : 16;
-                    memcpy(b, r->arena + o->a, nb * sizeof *b);
-                    for (q = 0; q < nb; q++) b[q].texture = scratch_view(b[q].texture);
-                    SDL_BindGPUFragmentSamplers(rp, 0, b, nb);
+                    for (q = 0; q < nb; q++) {      /* most stay as the draw before had them: no search */
+                        if (q >= nseen || seen[q].texture != b[q].texture) bound[q].texture = scratch_view(b[q].texture);
+                        bound[q].sampler = b[q].sampler;
+                        seen[q] = b[q];
+                    }
+                    if (nb > nseen) nseen = nb;
+                    SDL_BindGPUFragmentSamplers(rp, 0, bound, nb);
                     break;
                 }
                 case OP_DRAWI:
