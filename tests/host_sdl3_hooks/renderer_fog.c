@@ -19,7 +19,8 @@ static uint32_t native_fog_pixel(NvD3DState *st, float depth, float start)
     attr[0] = (NvD3DAttrib){ 1, 2, 4, 16, (const uint8_t *)positions };
     def[3][0] = 1; def[3][3] = .5f;
     nv2a_d3d_clear(st, 0xF1, 0x80FF0000, 0xFFFFFF00, 0, 0, 63, 63);
-    nv2a_d3d_draw_ub(st, NV_D3D_TRIANGLES, attr, def, 0, idx, 3, 0, 2, NULL);
+    if (depth < 1)   /* the sky is what nothing was drawn on; a shape out there counts as scenery */
+        nv2a_d3d_draw_ub(st, NV_D3D_TRIANGLES, attr, def, 0, idx, 3, 0, 2, NULL);
     read_target(pixels);
     alpha = pixels[16 * 64 + 16] >> 24;
     /* At the postprocess marker, UI/glare setup may already have disabled
