@@ -1,6 +1,8 @@
 #ifndef MM3_MODS_H
 #define MM3_MODS_H
 
+#include <stdint.h>
+
 /* Every change this project makes to how MM3 plays or looks is a mod: one
  * entry here, switched by its environment variable ("1" on, "0" off, unset:
  * the default; required ones are always on). The launcher's Mods tab lists
@@ -33,6 +35,8 @@ extern const Mm3Mod mm3_mods[MM3_MOD_COUNT];
 
 /* Whether a mod is on (its variable is read once). */
 int mm3_mod_on(int mod);
+/* Number of players requested for split screen (2 to 4). */
+uint32_t mm3_split_players(void);
 /* Start the mods that are on; before the graphics and input start. */
 void mm3_mods_init(void);
 /* Every player update (gameplay only): mods that act during a race. */

@@ -19,7 +19,8 @@ static uint32_t native_fog_pixel(NvD3DState *st, float depth, float start)
     attr[0] = (NvD3DAttrib){ 1, 2, 4, 16, (const uint8_t *)positions };
     def[3][0] = 1; def[3][3] = .5f;
     nv2a_d3d_clear(st, 0xF1, 0x80FF0000, 0xFFFFFF00, 0, 0, 63, 63);
-    nv2a_d3d_draw_ub(st, NV_D3D_TRIANGLES, attr, def, 0, idx, 3, 0, 2, NULL);
+    if (depth < 1)   /* the sky is what nothing was drawn on; a shape out there counts as scenery */
+        nv2a_d3d_draw_ub(st, NV_D3D_TRIANGLES, attr, def, 0, idx, 3, 0, 2, NULL);
     read_target(pixels);
     alpha = pixels[16 * 64 + 16] >> 24;
     /* At the postprocess marker, UI/glare setup may already have disabled
@@ -90,6 +91,26 @@ static void test_native_fog(void)
             CHECK(abs((int)((pixels[16 * 64 + 16] >> 8) & 255) - sky_alpha) <= 1);
             CHECK(abs((int)(pixels[16 * 64 + 16] & 255) - (255 - sky_alpha)) <= 1);
         }
+    }
+    /* Split screen: one player's pass keeps to that player's part, its sky fade measured across that part. */
+    {
+        NvD3DState view = st;
+        uint32_t before[64 * 64];
+        unsigned x, y;
+        nv2a_d3d_clear(&st, 0xF1, 0x80FF0000, 0xFFFFFF00, 0, 0, 63, 63);
+        read_target(before);
+        view.wclip_mask = 1; view.wclip_h[0] = 63u << 16 | 32u; view.wclip_v[0] = 31u << 16;
+        mm3_render_fog(&view, 1000.f / 16777216.f, 1000, 200, 800, 0xFF0000FF,
+                       MM3_FOG_SKY_MASK | MM3_FOG_SKY_FILL | MM3_FOG_SKY_FADE, (const float[4]){ .6f, .8f, -.1f, 1 });
+        read_target(pixels);
+        for (y = 0; y < 64; ++y)
+            for (x = 0; x < 64; ++x) {
+                float h = .6f * (2.f * (x - 32 + .5f) / 32 - 1) + .8f * (1.f - 2.f * (y + .5f) / 32) - .1f;
+                float fade = fminf(1, fmaxf(0, h));
+                if (x < 32 || y >= 32) CHECK(pixels[y * 64 + x] == before[y * 64 + x]);
+                else CHECK((pixels[y * 64 + x] & 0xFFFFFF) == 0x0000FF &&
+                           abs((int)(pixels[y * 64 + x] >> 24) - (int)roundf(255 * fade * fade * (3 - 2 * fade))) <= 1);
+            }
     }
     CHECK(native_fog_pixel(&st, .8f, NAN) == 0xFF0000);
     native_fog_pixel(&st, .8f, 200);

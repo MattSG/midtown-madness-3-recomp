@@ -72,7 +72,7 @@ fail:
     fog_sampler = NULL; fog_vs = fog_ps = NULL;
     return 0;
 }
-static int mm3_fog_draw(const NvHostTarget *target,const float input[16],int mask)
+static int mm3_fog_draw(const NvHostTarget *target,const float input[16],const float view[4],int mask)
 {
     SDL_GPUDevice *device = target->device;
     SDL_GPUCommandBuffer *commands = target->context;
@@ -83,7 +83,9 @@ static int mm3_fog_draw(const NvHostTarget *target,const float input[16],int mas
     SDL_GPURenderPass *pass = SDL_BeginGPURenderPass(commands,&colour,1,NULL);
     if (!pass) return 0;
     SDL_GPUViewport vp = {0,0,(float)target->width,(float)target->height,0,1};
-    SDL_Rect scissor = {0,0,(int)target->width,(int)target->height};
+    SDL_Rect scissor = {(int)(view[0]*target->width+.5f),(int)(view[1]*target->height+.5f),0,0};
+    scissor.w = (int)((view[0]+view[2])*target->width+.5f)-scissor.x;
+    scissor.h = (int)((view[1]+view[3])*target->height+.5f)-scissor.y;
     SDL_GPUTextureSamplerBinding binding = {target->depth,fog_sampler};
     SDL_SetGPUViewport(pass,&vp); SDL_SetGPUScissor(pass,&scissor);
     SDL_BindGPUFragmentSamplers(pass,0,&binding,1);

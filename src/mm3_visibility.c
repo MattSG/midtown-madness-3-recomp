@@ -8,6 +8,7 @@
  * the generated Xbox function, including all eight (also popped) x87 slots.
  */
 #include "recomp_types.h"
+#include "mods/split_screen.h"
 
 #if defined(_M_X64) || defined(__x86_64__)
 #include <emmintrin.h>
@@ -194,7 +195,7 @@ int mm3_occluder_test(void)
     PUSH32(g_esp, g_ebx);
     PUSH32(g_esp, g_esi);
     if ((int32_t)g_eax < 0) g_eax = MEM32(g_edx + 0xD8);
-    g_eax *= 0x58;
+    g_eax = MM3_SPLIT_SLOT(g_eax);
     group = g_eax + g_edx + 0x24;
     PUSH32(g_esp, g_edi);
     g_edx = group;

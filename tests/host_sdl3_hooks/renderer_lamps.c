@@ -12,6 +12,11 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* The parts of the toolkit the renderer reaches that these tests do not link. */
+int xbox_FramebufferHostInputCaptured(void) { return 0; }
+int (*nv2a_d3d_surface_copy_later)(uint32_t phys, uint32_t x, uint32_t y, uint32_t w, uint32_t h,
+                                   uint8_t *dst, uint32_t dst_pitch);
+
 #include "video/nv2a_sdlgpu.c"          /* include path: src/host_sdl3 */
 /* The native vertex program and constants come from this test, not the game. */
 #define NV2A_TEST_OWN_VSH

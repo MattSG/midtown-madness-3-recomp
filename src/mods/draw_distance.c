@@ -119,6 +119,8 @@ uint32_t mm3_city_pages(uint32_t city)
 {
     int nx = (int)MEM32(city + 0x15010), nz = (int)MEM32(city + 0x15014), side = 2 * mm3_city_reach + 1, x, z, i, j;
     uint32_t counts = MEM32(city + 0x15104), most = MEM32(city + 0x15064);
+    uint32_t cameras = MEM32(city + 0x15220);
+    if (cameras > 2) return (most * cameras + 1) / 2;   /* the split-screen file counts for two */
     if (mm3_city_reach == 1) return most;
     for (z = 0; z < nz; ++z)
         for (x = 0; x < nx; ++x) {

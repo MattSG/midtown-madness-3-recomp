@@ -37,6 +37,11 @@ static SDL_GPUBuffer *test_create_buffer(SDL_GPUDevice *dev, const SDL_GPUBuffer
 #define SDL_MapGPUTransferBuffer test_map_transfer
 #define SDL_CreateGPUBuffer test_create_buffer
 
+/* The parts of the toolkit the renderer reaches that these tests do not link. */
+int xbox_FramebufferHostInputCaptured(void) { return 0; }
+int (*nv2a_d3d_surface_copy_later)(uint32_t phys, uint32_t x, uint32_t y, uint32_t w, uint32_t h,
+                                   uint8_t *dst, uint32_t dst_pitch);
+
 static unsigned vertex_pushes, fragment_pushes, bind_calls;
 static int fail_vertex_map, fail_buffers;
 static SDL_GPUTextureSamplerBinding bound[13];

@@ -93,7 +93,7 @@ static int own_car(uint32_t car)
     uint32_t manager = MEM32(0x003C5CDCu), slot, i, count;
     if (!guest(manager)) return 0;
     count = MEM32(manager + 0x50u);       /* the human players' cameras, +0x54 on */
-    for (i = 0; i < count && i < 2; ++i) {
+    for (i = 0; i < count && i < 4; ++i) {
         uint32_t player, vehicle;
         if (!guest(slot = MEM32(manager + 0x54u + i * 4u)) || !guest(player = MEM32(slot + 0xD8u)) ||
             !guest(vehicle = MEM32(player + 0x19Cu)) || MEM32(vehicle) != VEHICLE_VTABLE) continue;

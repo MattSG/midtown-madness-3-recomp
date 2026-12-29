@@ -64,6 +64,10 @@ function(mm3_prepare_generated_sources out RECOMP_GEN_DIR)
     list(APPEND MM3_DEFINITION_ONLY_FUNCTIONS sub_001DDFC5)
     # The saved language (and its voices): menu base constructor and updateLanguage.
     list(APPEND MM3_DEFINITION_ONLY_FUNCTIONS sub_001193A6 sub_00124822)
+    # Split screen with more than two players: camera start, controllers, hidden buildings, HUD.
+    list(APPEND MM3_DEFINITION_ONLY_FUNCTIONS sub_001E44B6 sub_001F3163 sub_001A6CE3 sub_001A6875 sub_0011FE40
+        sub_00069807 sub_00120855 sub_001F34F7 sub_000C5D0D sub_00102106 sub_0011C368
+        sub_001155DD sub_00115015 sub_00115B9E sub_00114DA0)
     # The hot visibility leaf keeps its balanced x87 scratch stack in native locals.
     list(APPEND MM3_DEFINITION_ONLY_FUNCTIONS sub_001C793A)
     # Gameplay mods: timer create and bonus (time limits), race AI update, car damage step.
@@ -102,6 +106,9 @@ function(mm3_prepare_generated_sources out RECOMP_GEN_DIR)
     list(APPEND MM3_SEAM_FUNCTIONS sub_0015BF5A sub_0015D2DD)
     include("${CMAKE_CURRENT_SOURCE_DIR}/scripts/mm3_city_blocks_seam.cmake")
     list(APPEND MM3_SEAM_FUNCTIONS sub_0016F53C sub_0022D805)
+    include("${CMAKE_CURRENT_SOURCE_DIR}/scripts/mm3_split_screen_seam.cmake")
+    list(APPEND MM3_SEAM_FUNCTIONS ${MM3_SPLIT_FUNCTIONS})
+    list(REMOVE_DUPLICATES MM3_SEAM_FUNCTIONS)
     include("${CMAKE_CURRENT_SOURCE_DIR}/scripts/mm3_dsound_isr_seam.cmake")
     list(APPEND MM3_SEAM_FUNCTIONS ${MM3_DSOUND_GUARD_FUNCTIONS})
     if(MM3_NATIVE_FENCE_WAIT)
@@ -240,6 +247,7 @@ function(mm3_prepare_generated_sources out RECOMP_GEN_DIR)
         if(owner_sub_0022D805 STREQUAL distance_input)
             mm3_add_city_size(distance_content)
         endif()
+        mm3_add_split_screen(distance_content "${distance_input}")
         file(CONFIGURE OUTPUT "${distance_output}" CONTENT "${distance_content}" @ONLY)
         foreach(distance_property COMPILE_DEFINITIONS COMPILE_OPTIONS)
             get_source_file_property(distance_value "${distance_input}" ${distance_property})

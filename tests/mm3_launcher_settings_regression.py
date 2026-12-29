@@ -101,10 +101,10 @@ int main(int argc, char **argv) {
     for (const Option &o : g_options)
         require(o.env != "MM3_RENDER_EVERY_FRAME",
                 "replacement launcher excludes the legacy render-queue experiment");
-    /* One switch per mod but translation, four gameplay numbers and the effect selector. */
-    require(g_options.size() == original_options + MM3_MOD_COUNT - 1 + 5,
+    /* One switch per mod but translation, five gameplay numbers and the effect selector. */
+    require(g_options.size() == original_options + MM3_MOD_COUNT - 1 + 6,
             "all user-facing mods added once, translation switch excluded");
-    for (const char *env : {"MM3_TIME_PERCENT", "MM3_AI_LEVEL", "MM3_DAMAGE_PERCENT", "MM3_OWN_DAMAGE_PERCENT"}) {
+    for (const char *env : {"MM3_TIME_PERCENT", "MM3_AI_LEVEL", "MM3_DAMAGE_PERCENT", "MM3_OWN_DAMAGE_PERCENT", "MM3_SPLIT_PLAYERS"}) {
         int found = 0;
         for (const Option &o : g_options) found += o.env == env && o.page == SECTION_MODS;
         require(found == 1, "each gameplay mod setting appears once on the Mods page");
@@ -164,6 +164,9 @@ int main(int argc, char **argv) {
 def cases():
     # Expected values describe profile/INI behavior, independently of the loader.
     return [
+        ("split-default", {}, None, {"MM3_SPLIT_PLAYERS": "2"}, [], False),
+        ("split-environment", {"MM3_SPLIT_PLAYERS": "3"}, None, {"MM3_SPLIT_PLAYERS": "3"}, [], False),
+        ("split-saved", {"MM3_SPLIT_PLAYERS": "3"}, "MM3_SPLIT_PLAYERS=4\n", {"MM3_SPLIT_PLAYERS": "4"}, [], False),
         ("easter-egg-default", {}, None,
          {"MM3_MOD_AUTO_EASTER_EGG": "0", "MM3_EASTER_EGG_EFFECT": "6"}, [], False),
         ("easter-egg-cartoon", {}, "MM3_MOD_AUTO_EASTER_EGG=1\nMM3_EASTER_EGG_EFFECT=7\n",

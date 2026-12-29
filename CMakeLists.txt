@@ -221,6 +221,7 @@ add_executable(${PROJECT_NAME}
  src/mm3_factory_physics.c
  src/mods/widescreen.c
  src/mods/draw_distance.c
+ src/mods/split_screen.c
  src/mods/teleport.c
  src/recomp_trace_probe.c
  ${RECOMP_GEN_SOURCES})
