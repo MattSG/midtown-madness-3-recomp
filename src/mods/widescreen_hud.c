@@ -154,6 +154,15 @@ static int hud_side(float x0, float x1, float gw)
     return x1 <= half ? -1 : x0 >= half ? 1 : 0;
 }
 
+/* The game's own passes over a view (its light, glow and fades) that is a quarter of the screen. */
+static int quarter_pass(const NvOverlayDraw *d)
+{
+    float hw = d->gw * 0.5f, hh = d->gh * 0.5f;
+    return mm3_split_cameras() > 2 && (!d->textured || d->reads_wide) &&
+        fabsf(d->x1 - d->x0 - hw) < 1.0f && fabsf(d->y1 - d->y0 - hh) < 1.0f &&
+        (fabsf(d->x0) < 1.0f || fabsf(d->x0 - hw) < 1.0f) && (fabsf(d->y0) < 1.0f || fabsf(d->y0 - hh) < 1.0f);
+}
+
 /* The HUD's pieces and clusters come from the fork's grouping; this title
  * places each cluster by its own half of the 4:3 layout. */
 static int hud_split(const float (*pos)[4], uint32_t nv, const uint32_t *idx, uint32_t sub,
@@ -264,7 +273,7 @@ static int place(const NvOverlayDraw *d, float *dx, float *squeeze, float *shift
     uint32_t k, route_n = 0;
     int wide_x, tall, map_part, centered = 0, use_dx = 0, follow = 0;
     const NvD3DAttrib *route_uv;
-    if (!mm3_mod_on(MM3_MOD_WIDESCREEN)) return 0;
+    if (!mm3_mod_on(MM3_MOD_WIDESCREEN) || quarter_pass(d)) return 0;
     route_uv = hud_active() && !d->reads_wide && d->attrib ? &d->attrib[2] : NULL;
     /* Tagged route quads can share a draw with the dimmer or other HUD
      * pieces. Exclude only their bounds from normal HUD classification. */

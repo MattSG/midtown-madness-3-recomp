@@ -12,7 +12,8 @@ static int paused, widescreen = 1;
 static const uint32_t map_base = 0x823E3000u, map_marker = 0x8246A000u;
 int mm3_mod_on(int mod) { return mod != MM3_MOD_WIDESCREEN || widescreen; }
 int mm3_pause_ui_active(void) { return paused; }
-uint32_t mm3_split_cameras(void) { return 0; }
+static uint32_t cameras;
+uint32_t mm3_split_cameras(void) { return cameras; }
 int mm3_map_texture_role(uint32_t address) {
     return address == map_base ? 1 : address == map_marker ? 2 : 0;
 }
@@ -115,6 +116,20 @@ static void map_contract(float aspect) {
     /* Missing base cannot reuse an anchor left by another map/frame. */
     marker = box(490, 506, 180, 196, aspect, 1, 0, map_marker);
     close_float(marker.shift, 0);
+}
+/* With four players the game's own passes over one view stay on it; the lens flare, which reads the scene
+ * too, is still squeezed. */
+static void quarter_contract(float aspect) {
+    int i;
+    seed(); cameras = 4;
+    for (i = 0; i < 4; ++i) {
+        float x = (float)(i % 2) * 320, y = (float)(i / 2) * 240;
+        Result a = box(x, x + 320, y, y + 240, aspect, 1, 1, 700);
+        close_float(a.x[0], x); close_float(a.x[1], x + 320);
+    }
+    assert(box(100, 190, 20, 110, aspect, 1, 1, 700).squeeze < 1);
+    cameras = 0;
+    assert(box(0, 320, 0, 240, aspect, 1, 1, 700).squeeze < 1);
 }
 static void pause_contract(float aspect) {
     Result a, b, c, dimmer;
@@ -243,7 +258,7 @@ int main(void) {
     static const float aspects[] = {1.6f, 16.0f/9.0f, 21.0f/9.0f};
     unsigned i;
     for (i = 0; i < sizeof aspects/sizeof aspects[0]; ++i) {
-        map_contract(aspects[i]); pause_contract(aspects[i]); route_contract(aspects[i]);
+        map_contract(aspects[i]); quarter_contract(aspects[i]); pause_contract(aspects[i]); route_contract(aspects[i]);
         offset_contract(aspects[i]); flare_contract(aspects[i]);
         no_minimap_contract(aspects[i]);
     }
