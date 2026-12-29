@@ -1,0 +1,30 @@
+--- a/src/gpu/d3d12/SDL_gpu_d3d12.c
++++ b/src/gpu/d3d12/SDL_gpu_d3d12.c
+@@ -4756,14 +4756,26 @@
+ {
+     D3D12CommandBuffer *d3d12CommandBuffer = (D3D12CommandBuffer *)commandBuffer;
+     D3D12GraphicsPipeline *pipeline = (D3D12GraphicsPipeline *)graphicsPipeline;
++    D3D12GraphicsPipeline *previous = d3d12CommandBuffer->currentGraphicsPipeline;     /* NULL in a new pass */
+     Uint32 i;
+ 
++    if (previous == pipeline) {
++        return;
++    }
+     d3d12CommandBuffer->currentGraphicsPipeline = pipeline;
+ 
+     // Set the pipeline state
+     ID3D12GraphicsCommandList_SetPipelineState(d3d12CommandBuffer->graphicsCommandList, pipeline->pipelineState);
++    if (previous == NULL || previous->primitiveType != pipeline->primitiveType) {
++        ID3D12GraphicsCommandList_IASetPrimitiveTopology(d3d12CommandBuffer->graphicsCommandList, SDLToD3D12_PrimitiveType[pipeline->primitiveType]);
++    }
++
++    /* What is bound stays bound while the root signature is the same object, as D3D12 makes equal ones. */
++    if (previous != NULL && previous->rootSignature->handle == pipeline->rootSignature->handle) {
++        D3D12_INTERNAL_TrackGraphicsPipeline(d3d12CommandBuffer, pipeline);
++        return;
++    }
+     ID3D12GraphicsCommandList_SetGraphicsRootSignature(d3d12CommandBuffer->graphicsCommandList, pipeline->rootSignature->handle);
+-    ID3D12GraphicsCommandList_IASetPrimitiveTopology(d3d12CommandBuffer->graphicsCommandList, SDLToD3D12_PrimitiveType[pipeline->primitiveType]);
+ 
+     // Mark that bindings are needed
+     d3d12CommandBuffer->needVertexSamplerBind = true;
