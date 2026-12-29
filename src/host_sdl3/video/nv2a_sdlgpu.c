@@ -45,6 +45,7 @@
 #include "nv2a_render_common.h"
 #include "nv2a_sampler_cache.h"
 #include "nv2a_texture_hash.h"
+#include <SDL3/SDL_intrin.h>
 
 #include "sdlgpu/ub_vs.spirv.h"
 #include "sdlgpu/ps_main.spirv.h"
@@ -443,6 +444,29 @@ static uint8_t *ring_reserve(SDL_GPUTransferBuffer *tb, uint8_t **map, uint32_t 
 }
 
 /* ------------------------------------------------------------- batches */
+
+/* Of a draw's vertices, some 16 MB a frame with four players: hash_mem waits for a multiplication every 32 bytes,
+ * here they run side by side (as in XXH3). Told apart from one frame to the next only, never kept. */
+static uint32_t vertex_hash(const uint8_t *p, size_t n)
+{
+#ifdef SDL_SSE2_INTRINSICS
+    __m128i a[4], key = _mm_set_epi32(0x1CAD21F7, 0x2C2B5D4B, (int)0xBE4BA423u, 0x396CFEB8);
+    const __m128i step = _mm_set_epi32((int)0x9E3779B1u, (int)0x85EBCA77u, (int)0xC2B2AE3Du, 0x27D4EB2F);
+    uint64_t sums[8];
+    size_t i, k;
+    for (k = 0; k < 4; k++) a[k] = _mm_set1_epi32((int)(0x165667B1u * (k + 1)));
+    for (i = 0; i + 64 <= n; i += 64)
+        for (k = 0; k < 4; k++) {
+            __m128i d = _mm_loadu_si128((const __m128i *)(p + i + k * 16)), x = _mm_xor_si128(d, key);
+            a[k] = _mm_add_epi64(a[k], _mm_add_epi64(_mm_shuffle_epi32(d, 0x4E), _mm_mul_epu32(x, _mm_srli_epi64(x, 32))));
+            key = _mm_add_epi32(key, step);
+        }
+    memcpy(sums, a, sizeof sums);
+    return (uint32_t)(hash_mem((const uint8_t *)sums, sizeof sums) ^ hash_mem(p + i, n - i));
+#else
+    return (uint32_t)hash_mem(p, n);
+#endif
+}
 
 typedef enum { OP_PIPE, OP_VUNI, OP_FUNI, OP_SAMPLERS, OP_DRAWI, OP_DRAW } OpKind;
 typedef struct {
@@ -3534,7 +3558,7 @@ void nv2a_d3d_draw_ub(const NvD3DState *st, int topology, const NvD3DAttrib attr
         if (dst != p) {
             memcpy(p, dst, at);
             vbytes = dst;
-            vhash = (uint32_t)hash_mem(dst, at) ^ count;
+            vhash = vertex_hash(dst, at) ^ count;
         }
     }
     if (!(p = ring_reserve(s_itb, &s_imap, &s_ipos, &s_icmd, IB_BYTES, ib_bytes)))
