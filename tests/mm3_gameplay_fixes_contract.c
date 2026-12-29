@@ -18,6 +18,7 @@ int mm3_mod_on(int mod)
     return mod == MM3_MOD_RENTAL_FIX ? rental_enabled :
            mod == MM3_MOD_EASTER_EGG_FIX ? egg_enabled : 0;
 }
+void mm3_players_script(void (*run)(void)) { run(); }
 void sub_00088A6E_original(void) { ++loads; g_esp += 12; g_eax = 123; }
 void sub_00235D1C_original(void)
 {

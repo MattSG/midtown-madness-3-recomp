@@ -2,6 +2,9 @@
  * mm3_link helper (link/), which carries the network tunnel without anyone
  * forwarding a port, and points the runtime's network settings at it. The
  * helper stops when its stdin closes, so it cannot outlive the game. */
+#if !defined(_WIN32) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE     /* popen, readlink under -std=c11 */
+#endif
 #include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
