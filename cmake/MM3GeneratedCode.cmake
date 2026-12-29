@@ -97,7 +97,8 @@ function(mm3_prepare_generated_sources out RECOMP_GEN_DIR)
         sub_002963FC sub_0029641D sub_00296428 sub_00296433 sub_0029643E sub_0029644D sub_00296458
         sub_0029647A sub_0029649C sub_002967CF sub_002968BA sub_00182CCB sub_00229D00
         sub_0010B30F                # the PLAYERS option of a linked game
-        sub_001216FC sub_00124270 sub_001217A5)  # its System Link names
+        sub_001216FC sub_00124270 sub_001217A5   # its System Link names
+        sub_00202777)               # stand-in players of a test (MM3_TEST_PLAYERS)
     if(MM3_UNLOCK_ALL_CARS)
         list(APPEND MM3_DEFINITION_ONLY_FUNCTIONS sub_001DEA30)
     endif()

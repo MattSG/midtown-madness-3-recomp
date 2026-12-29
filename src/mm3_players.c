@@ -4,9 +4,16 @@
  * kinds of place: the Host Setup screen's PLAYERS option (menu data) and the
  * race scripts, which also have eight places to start from. Both are changed
  * as they load, only while players are linked; no game file is touched. */
+#include <math.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#if defined(_WIN32)
+#include <windows.h>
+#else
+#include "../tools/xboxrecomp/src/platform/win32_compat.h"
+#endif
 #include "recomp_types.h"
 #include "xbox_memory_layout.h"
 #include "mm3_live_state.h"
@@ -51,7 +58,7 @@ void sub_0010B30F(void)
 
 /* Added to logic_multi_general.lua (Lua 4). Everyone past the eighth starts in
  * a row behind one of the game's own places, clear of the cars already there. */
-static const char k_general[] =
+static const char k_places[] =
 "\n"
 "for i = 9, " STR(LIVE_ROOM) ", 1 do\n"
 "  player_in_team[i] = -1  players_in_team[i] = 0  team_score[i] = 0  player_is_active[i] = 0\n"
@@ -97,6 +104,66 @@ static const char k_general[] =
 "  spawn_random = random\n"
 "end\n";
 
+/* MM3_TEST_PLAYERS=<n>, on the host: n more players without a console behind
+ * them, to fill a race on one PC (tools/game_test/many_players.py). They are
+ * made as split screen makes its own, with no connection, so joiners get their
+ * cars from the host like any other. They roll to and fro where they start. */
+#define MAX_STANDINS (LIVE_ROOM - 1)
+static uint32_t s_standin[MAX_STANDINS];
+static int s_standins;
+
+static int standins_wanted(void)
+{
+    static int n = -1;
+    if (n < 0) {
+        const char *e = getenv("MM3_TEST_PLAYERS");
+        n = e ? atoi(e) : 0;
+        n = n < 0 ? 0 : n > MAX_STANDINS ? MAX_STANDINS : n;
+    }
+    return n;
+}
+
+/* Adds a player object: ECX the list, (connection, split-screen view or -1).
+ * +3A8 and +3B0 are the bitmap of used player numbers and its bytes; the game
+ * does not check that one is left. */
+extern void sub_00202777_original(void);
+void sub_00202777(void)
+{
+    uint32_t bits = MEM32(g_ecx + 0x3A8), bytes = MEM32(g_ecx + 0x3B0), i;
+    int standin = standins_wanted() && !MEM32(g_esp + 4) && MEM32(g_esp + 8) == 0xFFFFFFFFu;
+    for (i = 0; i < bytes && MEM8(bits + i) == 0xFF; i++) {}
+    if (i == bytes) {
+        fprintf(stderr, "[MM3_PLAYERS] no player number left of %u\n", bytes * 8);
+        fflush(stderr);
+        g_eax = 0;
+        g_esp += 12;
+        return;
+    }
+    sub_00202777_original();
+    if (!standin || !g_eax || s_standins == MAX_STANDINS) return;
+    s_standin[s_standins++] = g_eax;
+    fprintf(stderr, "[MM3_PLAYERS] stand-in %d is player %u of %u\n", s_standins, MEM8(g_eax + 0x149), bytes * 8);
+    fflush(stderr);
+}
+
+/* A stand-in's car: +24 the vehicle, whose +74 is the updated player object;
+ * then as teleport.c finds a body. Body +20 is its speed, +BC its heading. */
+void mm3_players_move(uint32_t player)
+{
+    for (int i = 0; i < s_standins; i++) {
+        uint32_t at = s_standin[i];
+        if (!xbox_GuestMapped(at, 0x240) || !xbox_GuestMapped(at = MEM32(at + 0x24), 0x78) ||
+            MEM32(at + 0x74) != player || !xbox_GuestMapped(player, 0x7A0) ||
+            !xbox_GuestMapped(at = MEM32(player + 0x19C), 0x2C) || !xbox_GuestMapped(at = MEM32(at + 8), 0x48) ||
+            !xbox_GuestMapped(at = MEM32(at + 0x3C), 8) || !xbox_GuestMapped(at = MEM32(at + 4), 0x1C4))
+            continue;
+        float speed = 6.0f * sinf((float)(GetTickCount() % 6283u) / 1000.0f + (float)i);
+        MEMF(at + 0x20) = speed * MEMF(at + 0xBC);
+        MEMF(at + 0x28) = speed * MEMF(at + 0xC4);
+        return;
+    }
+}
+
 static int contains(const char *text, uint32_t length, const char *word)
 {
     uint32_t n = (uint32_t)strlen(word);
@@ -115,7 +182,8 @@ static void swap_same_length(char *text, uint32_t length, const char *from, cons
 /* Around lua_dobuffer (gameplay_fixes.c): ECX state, EDX text, [ESP+4] length. */
 void mm3_players_script(void (*run)(void))
 {
-    uint32_t length = MEM32(g_esp + 4), extra = (uint32_t)sizeof k_general - 1, bigger;
+    char k_general[sizeof k_places + 160];
+    uint32_t length = MEM32(g_esp + 4), extra, bigger;
     char *text;
     if (!mm3_live_linked() || !length || length > 1024 * 1024 || !xbox_GuestMapped(g_edx, length)) {
         run();
@@ -129,6 +197,13 @@ void mm3_players_script(void (*run)(void))
     if (!contains(text, length, "function generalOnPlayerConnected(")) {
         run();
         return;
+    }
+    extra = (uint32_t)snprintf(k_general, sizeof k_general, "%s", k_places);
+    if (standins_wanted()) {                /* here the race's players exist, their cars not yet */
+        s_standins = 0;
+        extra += (uint32_t)snprintf(k_general + extra, sizeof k_general - extra,
+            "for i = 1, %d, 1 do\n  lobbyPlayerAdd(\"Test \" .. i, lobbyGetModelId(1), lobbyGetPhyModelId(1), 0, 0)\nend\n",
+            standins_wanted());
     }
     uint32_t ecx = g_ecx, edx = g_edx;
     g_eax = length + extra;

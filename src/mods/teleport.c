@@ -19,6 +19,7 @@
 #include "recomp_types.h"
 #include "teleport.h"
 #include "guest_state.h"
+#include "../mm3_players.h"
 #include "platform/line_server.h"
 
 #if !defined(_WIN32)
@@ -374,6 +375,7 @@ void sub_002203E5(void)
         InterlockedExchange(&keyboard_active, active);
     }
     if (enabled) sample_car(g_ecx);
+    mm3_players_move(g_ecx);
     if (enabled && g_ecx == primary) {
         LONG which = InterlockedExchange(&force_request, 0);
         if (which) { run_force(which); InterlockedIncrement(&force_done); }
