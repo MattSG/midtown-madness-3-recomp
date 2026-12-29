@@ -67,7 +67,8 @@ function(mm3_prepare_generated_sources out RECOMP_GEN_DIR)
     # Split screen with more than two players: camera start, controllers, hidden buildings, HUD.
     list(APPEND MM3_DEFINITION_ONLY_FUNCTIONS sub_001E44B6 sub_001F3163 sub_001A6CE3 sub_001A6875 sub_0011FE40
         sub_00069807 sub_00120855 sub_001F34F7 sub_000C5D0D sub_00102106 sub_0011C368
-        sub_001155DD sub_00115015 sub_00115B9E sub_00114DA0)
+        sub_001155DD sub_00115015 sub_00115B9E sub_00114DA0
+        sub_000DEA67 sub_000DE5BC sub_000DE5A8 sub_000DFE41)
     # The hot visibility leaf keeps its balanced x87 scratch stack in native locals.
     list(APPEND MM3_DEFINITION_ONLY_FUNCTIONS sub_001C793A)
     # Gameplay mods: timer create and bonus (time limits), race AI update, car damage step.

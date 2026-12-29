@@ -11,7 +11,7 @@ macro(mm3_split_edit sub label old new)
     endif()
 endmacro()
 
-set(MM3_SPLIT_FUNCTIONS sub_000204C6 sub_000209E8 sub_00123BD4 sub_00124E61 sub_00126D8C sub_0016D036 sub_001827C2 sub_001A6412 sub_001A65D1
+set(MM3_SPLIT_FUNCTIONS sub_000E01C2 sub_000204C6 sub_000209E8 sub_00123BD4 sub_00124E61 sub_00126D8C sub_0016D036 sub_001827C2 sub_001A6412 sub_001A65D1
     sub_001A66C5 sub_001A6713 sub_001A67BA sub_001A6875 sub_001A68D0 sub_001A6B0D sub_001A6CE3 sub_00228CCF
     sub_00199B3C sub_00199EF3 sub_001E27CC sub_001E3825 sub_001E44B6 sub_001E4255 sub_001EC40C sub_001EC4A0
     sub_001EC520 sub_001EC641 sub_001EC85C sub_001EC88D sub_001EC8E6 sub_001ECCD0 sub_001ECD56 sub_001F33CF sub_001F91F0
@@ -113,6 +113,11 @@ function(mm3_add_split_screen source_variable input)
     mm3_split_edit(sub_001A6875 001A689C "esi = esi + 0x58;" "esi = esi + (ebx == 2 ? 0x68 : 0x58);")
     mm3_split_edit(sub_00228CCF 00228CFF "PUSH32(esp, 0xE4);" "PUSH32(esp, 0x194);")
     mm3_split_edit(sub_00228CCF 00228D18 "PUSH32(esp, 2);" "PUSH32(esp, 4);")
+
+    # Whether a view sees a car: views three and four wrote over the car's lamps and parts.
+    mm3_split_edit(sub_000E01C2 000E029C "ebx + edi * 4 + 0x11C" "MM3_SPLIT_CAR(ebx, edi)")
+    mm3_split_edit(sub_000E01C2 000E029C "& 0xFFFFFFFDu" "& ~MM3_SPLIT_BIT(2, edi)")
+    mm3_split_edit(sub_000E01C2 000E0378 "| 2;" "| MM3_SPLIT_BIT(2, MEM32(ebp + 0xC));")
 
     # What only knows two cameras keeps the first two: maps, traffic, the sound's mean of the cameras.
     mm3_split_edit(sub_00126D8C 00126DB8 "MEM32(ebp + 0x14)" "MM3_SPLIT_TWO(MEM32(ebp + 0x14))")

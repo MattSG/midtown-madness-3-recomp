@@ -1,11 +1,12 @@
 /* Car lamp trace. sub_000CF2DA draws one lamp node of a car (ECX = node, stack +4 the lamp's transform, +12 the
  * mask of lamp kinds to draw): +0x34 the kind (0 front, 1 tail, 2 brake, 3 reverse, 4 siren, 5/6 signals,
  * 8 projector, 9 siren env), +4 the owner car, +0x54 the brightness, +0x64 the ARGB colour.
- * MM3_LAMP_TRACE=1 logs each lamp when its state changes; nothing else is changed. */
+ * MM3_LAMP_TRACE=1 logs each lamp when its state changes. */
 #include <stdio.h>
 #include <stdlib.h>
 #include "platform/xbox_winnt.h"
 #include "recomp_types.h"
+#include "split_screen.h"
 
 extern void sub_000CF2DA_original(void);
 
@@ -26,10 +27,27 @@ static void trace_lamp(uint32_t node, uint32_t stack)
     ++lines;
 }
 
+/* The title turns a siren's lamp (+0x80) by the update's step each time it draws it, which split screen does for each
+ * view: one that has turned in this picture is drawn as it stands. */
+static void draw_once_stepped(void)
+{
+    static uint32_t turned[128], picture;
+    static unsigned count;
+    uint32_t node = g_ecx, step = MEM32(0x003C55A0u) + 0x1BCu, was = MEM32(node + 0x80), dt = MEM32(step);
+    unsigned i;
+    if (picture != mm3_split_updates) { picture = mm3_split_updates; count = 0; }
+    for (i = 0; i < count && turned[i] != node; ++i) {}
+    if (i < count) MEM32(step) = 0;
+    sub_000CF2DA_original();
+    MEM32(step) = dt;
+    if (i == count && count < 128 && MEM32(node + 0x80) != was) turned[count++] = node;
+}
+
 void sub_000CF2DA(void)
 {
     static int trace = -1;
     if (trace < 0) trace = getenv("MM3_LAMP_TRACE") != NULL;
     if (trace) trace_lamp(g_ecx, g_esp);
-    sub_000CF2DA_original();
+    if (mm3_split_cameras()) draw_once_stepped();
+    else sub_000CF2DA_original();
 }
