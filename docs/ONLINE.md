@@ -1,0 +1,77 @@
+# Playing online
+
+Highly experimental. The game's own **Xbox Live** and **System Link** menus work
+between linked players over the internet. A race takes up to 32
+players in the menu; more than 10 in one race is untested.
+
+## Play with friends (no port forwarding)
+
+1. **Host:** launcher > Network > **Play with friends: Host**. Send your friends the
+   **Friend code** shown below it.
+2. **Friends:** **Play with friends: Join** and type the code.
+3. Everyone types **Your name** and picks Multiplayer > Xbox Live in the game. That
+   name is already there to sign in with. The host's game must stay running.
+
+In the Xbox Live menu:
+
+- **Host Game** creates a race. **Quick Match** and **OptiMatch** find the races of
+  the players linked by the code, not of strangers.
+- **Friends** lists everyone linked by the code. From a lobby, press Y to invite.
+- **New Account** closes the game and opens the launcher, where your name is set.
+- Leaderboards and downloads do nothing: Microsoft's servers for them are gone.
+
+System Link in the same menu works too, with the same names but
+no invites. Everyone in a race
+must use the same one of the two.
+
+No accounts, addresses or router settings. The `mm3_link` program beside the game
+connects the PCs directly through their routers and, where a router prevents that,
+through a public relay, which adds some delay. Traffic is encrypted end to end.
+
+- It uses [iroh](https://www.iroh.computer)'s free public servers to find the host
+  and to relay. They are rate-limited and come with no uptime promise.
+- Anyone with the code can join, and players' internet addresses are visible to
+  each other. To get a new code, clear the box and choose Host again.
+
+The builder does not include `mm3_link` yet. For now, [build from source](../README.md#build-and-play)
+with Rust installed, and run `cargo build --release` in `link/` before building the game.
+It has been tested with two copies of the game on one PC, not yet between two homes.
+
+## By address instead
+
+This needs no outside service, but one reachable UDP port.
+
+### One player hosts
+
+1. **Host:** launcher > Network: turn **Network by address** and **Host online game** on and
+   choose a **Room name**. Forward **Your port** (UDP 3075) on your router to this
+   PC and allow the game through the firewall.
+2. Give friends your public address and the room name.
+3. **Everyone else:** turn **Network by address** on, enter the host's `address:3075` in
+   **Join address** and the same **Room name**. No port forwarding needed.
+4. In the game, everyone picks Multiplayer > Xbox Live or System Link. Any player can create
+   the race; it need not be the host. The host's game must stay running.
+
+If the host's provider shares one public address between customers (CGNAT),
+forwarding cannot work: use a server, or a VPN such as Tailscale and its address.
+
+### A server
+
+Any Linux machine with a reachable UDP port, no game files needed:
+
+```sh
+cc -O2 -DNET_RELAY_MAIN tools/xboxrecomp/src/net/net_relay.c -o net_relay
+./net_relay 3075
+```
+
+Everyone, with hosting off, enters the server's `address:3075` and a room name.
+One server carries many rooms, up to 256 players.
+
+The room name keeps groups apart. It is not a password and traffic is not
+encrypted: only play with people you trust.
+
+## Settings
+
+`MM3_LINK=host` or `join` with `MM3_LINK_CODE`; `MM3_LIVE_NAME`; or `RECOMP_NET=nat`, `RECOMP_NET_HOST=1`, `RECOMP_NET_PEERS=address:port`,
+`RECOMP_NET_ROOM`, `RECOMP_NET_PORT`. The game's log shows `[MM3_LIVE]`, `LINK:`, `RELAY:` and `NET:`
+lines as players join.

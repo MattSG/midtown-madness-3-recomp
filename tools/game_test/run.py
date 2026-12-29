@@ -133,7 +133,7 @@ def pipe_request(pid, command, timeout=1.0):
         if not event:
             raise ctypes.WinError(ctypes.get_last_error())
         operation.hEvent = event
-        output = ctypes.create_string_buffer(4096)
+        output = ctypes.create_string_buffer(16384)
         source = ctypes.create_string_buffer(payload)
         if not k.TransactNamedPipe(handle, source, len(payload), output, len(output), ctypes.byref(size), ctypes.byref(operation)):
             error = ctypes.get_last_error()

@@ -23,6 +23,7 @@ conformance_tmp/
 build*/
 !/builder/
 /builder/target*/
+/link/target*/
 out/
 logs/
 captures/

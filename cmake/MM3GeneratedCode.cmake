@@ -87,6 +87,17 @@ function(mm3_prepare_generated_sources out RECOMP_GEN_DIR)
     # Factory profiles bind the real constructed controller and leave retail cars
     # on their original torque and gearbox paths, including same-chunk calls.
     list(APPEND MM3_DEFINITION_ONLY_FUNCTIONS sub_0021ED64 sub_001D0E2D sub_001CB7E8 sub_001CB881 sub_001CB9A5 sub_001CF7B4)
+    # Xbox Live between linked players: the XOnline library's entry points, and the
+    # two menu actions that leave for the dashboard and the downloader.
+    list(APPEND MM3_DEFINITION_ONLY_FUNCTIONS
+        sub_00296220 sub_0029622B sub_00296236 sub_00296241 sub_00296250 sub_0029625B sub_00296266
+        sub_0029627C sub_00296287 sub_00296296 sub_002962C6 sub_002962D1 sub_002962EF sub_0029630D
+        sub_0029631C sub_00296327 sub_00296332 sub_0029633D sub_00296348 sub_0029636C sub_00296377
+        sub_00296382 sub_0029638D sub_00296398 sub_002963A3 sub_002963AE sub_002963B9 sub_002963DB
+        sub_002963FC sub_0029641D sub_00296428 sub_00296433 sub_0029643E sub_0029644D sub_00296458
+        sub_0029647A sub_0029649C sub_002967CF sub_002968BA sub_00182CCB sub_00229D00
+        sub_0010B30F                # the PLAYERS option of a linked game
+        sub_001216FC sub_00124270 sub_001217A5)  # its System Link names
     if(MM3_UNLOCK_ALL_CARS)
         list(APPEND MM3_DEFINITION_ONLY_FUNCTIONS sub_001DEA30)
     endif()
@@ -110,6 +121,8 @@ function(mm3_prepare_generated_sources out RECOMP_GEN_DIR)
     include("${CMAKE_CURRENT_SOURCE_DIR}/scripts/mm3_split_screen_seam.cmake")
     list(APPEND MM3_SEAM_FUNCTIONS ${MM3_SPLIT_FUNCTIONS})
     list(REMOVE_DUPLICATES MM3_SEAM_FUNCTIONS)
+    include("${CMAKE_CURRENT_SOURCE_DIR}/scripts/mm3_voice_seats_seam.cmake")
+    list(APPEND MM3_SEAM_FUNCTIONS sub_00195F91)
     include("${CMAKE_CURRENT_SOURCE_DIR}/scripts/mm3_dsound_isr_seam.cmake")
     list(APPEND MM3_SEAM_FUNCTIONS ${MM3_DSOUND_GUARD_FUNCTIONS})
     if(MM3_NATIVE_FENCE_WAIT)
@@ -236,6 +249,9 @@ function(mm3_prepare_generated_sources out RECOMP_GEN_DIR)
                 endif()
             endforeach()
             mm3_add_dsound_isr_sync(distance_content)
+        endif()
+        if(owner_sub_00195F91 STREQUAL distance_input)
+            mm3_add_voice_seats(distance_content)
         endif()
         foreach(tree_owner sub_0015BF5A sub_0015D2DD)
             if(owner_${tree_owner} STREQUAL distance_input)

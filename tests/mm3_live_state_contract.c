@@ -1,0 +1,131 @@
+/* What linked players tell each other for the Xbox Live menus. */
+#undef NDEBUG
+#include <assert.h>
+#include <string.h>
+#include "mm3_live_state.h"
+
+static LiveState a, b;
+static uint8_t wire[LIVE_PACKET_MAX];
+
+static void tell(const LiveState *from, LiveState *to, uint32_t now)
+{
+    uint32_t n = live_pack(&from->me, wire);
+    assert(n && live_receive(to, wire, n, now));
+}
+
+static LiveGame host(uint8_t id, int mode, int city, int car_class, int skill)
+{
+    LiveGame g = {{0}};
+    g.id[1] = id;
+    g.slots[0] = 7;
+    g.slots[1] = 0xFFFFFFFFu;               /* what the game really sends */
+    g.slots[2] = 1;
+    g.mode = mode; g.city = city; g.car_class = car_class; g.skill = skill;
+    g.name[0] = 'A';
+    return g;
+}
+
+int main(void)
+{
+    char name[16];
+    uint8_t game[8], id[8] = {0, 9};
+    const LiveGame *found[LIVE_PLAYERS];
+    uint32_t n, i;
+
+    assert(live_name(name, "  Bob <the>  2nd!") && !strcmp(name, "Bob the 2nd"));
+    assert(live_name(name, "abcdefghijklmnopqrstuvw") && strlen(name) == 15);
+    assert(!live_name(name, "\xC3\xA9 !") && !live_name(name, NULL) && !name[0]);
+
+    a.me.xuid = 1; memcpy(a.me.name, "Alice", 6); a.me.state = LIVE_ONLINE;
+    b.me.xuid = 2; memcpy(b.me.name, "Bob", 4); b.me.state = LIVE_ONLINE;
+    a.me.game = host(9, 3, 1, 0xFF, 1);
+    memcpy(a.me.playing, id, 8);
+    tell(&a, &b, 1000);
+    tell(&b, &a, 1000);
+    assert(!strcmp(b.other[0].name, "Alice") && b.other[0].game.name[0] == 'A' && !b.other[0].game.slots[1]);
+    assert(!live_receive(&a, wire, live_pack(&a.me, wire), 1000));      /* its own echo */
+
+    /* OptiMatch: any, each filter hit and missed; skill is the highest wanted. */
+    assert(live_search(&b, -1, -1, -1, -1, found) == 1 && live_search(&b, 3, 1, -1, 1, found) == 1);
+    assert(live_search(&b, 3, 1, -1, 2, found) == 1 && !live_search(&b, -1, -1, 2, -1, found) && !live_search(&b, -1, -1, -1, 0, found));
+    assert(!live_search(&b, 4, -1, -1, -1, found) && !live_search(&b, -1, 0, -1, -1, found));
+    a.me.game.car_class = 1;
+    tell(&a, &b, 1000);
+    assert(live_search(&b, -1, -1, 1, -1, found) == 1 && !live_search(&b, -1, -1, 2, -1, found));
+    a.me.game.slots[0] = 0;                 /* full */
+    tell(&a, &b, 1000);
+    assert(!live_search(&b, -1, -1, -1, -1, found));
+
+    /* An unchanged packet is no news; a changed one is. */
+    n = b.changes;
+    tell(&a, &b, 1500);
+    assert(b.changes == n);
+
+    /* Invite, decline, invite again, accept, withdraw. */
+    live_invite(&a, 2, id);
+    tell(&a, &b, 2000);
+    assert(live_friend(&b, &b.other[0], game) & LIVE_RECEIVED_INVITE && live_same(game, id, 8));
+    assert(live_answer(&b, 1, 0) && !live_answer(&b, 1, 0));
+    assert(!(live_friend(&b, &b.other[0], game) & LIVE_RECEIVED_INVITE));
+    tell(&b, &a, 2000);
+    assert(live_friend(&a, &a.other[0], game) & LIVE_INVITE_REJECTED);
+    live_invite(&a, 2, id);
+    assert(!(live_friend(&a, &a.other[0], game) & LIVE_INVITE_REJECTED));
+    tell(&a, &b, 2000);
+    assert(live_answer(&b, 1, 1));
+    tell(&b, &a, 2000);
+    assert(live_friend(&a, &a.other[0], game) & LIVE_INVITE_ACCEPTED);
+    live_uninvite(&a, 2);
+    assert(!(live_friend(&a, &a.other[0], game) & LIVE_FRIEND_BITS));
+
+    /* Appearing offline hides the game; an invite still arrives. */
+    a.me.state |= LIVE_CLOAKED;
+    tell(&a, &b, 2000);
+    assert(!live_friend(&b, &b.other[0], game) && !live_nonzero(game, 8));
+    a.me.state = LIVE_ONLINE;
+
+    /* Damaged and hostile packets: every length, every single-byte change. */
+    n = live_pack(&a.me, wire);
+    for (i = 0; i < n; i++) assert(!live_receive(&b, wire, i, 3000));
+    for (i = 0; i < n; i++) {
+        LiveState t = b;
+        wire[i] ^= 0xFF;
+        live_receive(&t, wire, n, 3000);
+        for (int p = 0; p < LIVE_PLAYERS; p++) {
+            assert(!t.other[p].name[15] && !t.other[p].game.name[20]);
+            assert((uint32_t)t.other[p].game.mode < 10 && (uint32_t)t.other[p].game.city < 2 &&
+                   (uint32_t)t.other[p].game.skill < 3 && t.other[p].game.slots[0] <= LIVE_ROOM);
+        }
+        wire[i] ^= 0xFF;
+    }
+
+    /* More players than fit are left out; quiet ones go, also across the clock's wrap. */
+    for (i = 10; i < 80; i++) {
+        LiveState c = {{0}};
+        c.me.xuid = i; c.me.state = LIVE_ONLINE;
+        live_receive(&b, wire, live_pack(&c.me, wire), 0xFFFFFF00u);
+    }
+    assert(live_find(&b, 8 + LIVE_PLAYERS) && !live_find(&b, 9 + LIVE_PLAYERS));
+    live_expire(&b, 0x100u);
+    assert(live_find(&b, 8 + LIVE_PLAYERS));
+    live_expire(&b, LIVE_EXPIRE_MS);
+    assert(!live_find(&b, 8 + LIVE_PLAYERS));
+
+    /* Everyone invited and answered still fits a packet. */
+    {
+        LiveState full = {{0}}, seen = {{0}};
+        full.me = a.me;
+        for (i = 0; i < LIVE_PLAYERS; i++) { full.other[i].xuid = 100 + i; live_invite(&full, 100 + i, id); }
+        n = live_pack(&full.me, wire);
+        assert(n && n <= LIVE_PACKET_MAX && live_receive(&seen, wire, n, 1));
+        seen.me.xuid = 99 + LIVE_PLAYERS;
+        assert(live_friend(&seen, &seen.other[0], game) & LIVE_RECEIVED_INVITE);
+    }
+
+    /* Signing out is leaving. */
+    tell(&a, &b, 9000);
+    a.me.state = 0;
+    tell(&a, &b, 9000);
+    assert(!live_find(&b, 1));
+    return 0;
+}

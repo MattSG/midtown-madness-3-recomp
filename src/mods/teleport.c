@@ -67,7 +67,8 @@ static uint32_t requested_world;
 static int available;
 static char result[128] = "not ready";
 /* Every car the player update touches (AI included), for the AI-start check. */
-static struct { uint32_t player, vtable; float x, z, fx, fz; DWORD tick; } cars[16];
+#define MAX_CARS 64
+static struct { uint32_t player, vtable; float x, z, fx, fz; DWORD tick; } cars[MAX_CARS];
 
 int mm3_keyboard_driving(void)
 {
@@ -191,7 +192,7 @@ static void sample_car(uint32_t player)
     /* body_for without its player-vehicle vtable check: AI opponents may
      * drive through another vehicle interface with the same car layout. */
     uint32_t vehicle, car, simulation, body;
-    unsigned i, slot = 16;
+    unsigned i, slot = MAX_CARS;
     if (!mapped(player, 0x7A0)) return;
     vehicle = MEM32(player + 0x19C);
     if (!mapped(vehicle, 0x2C)) return;
@@ -202,10 +203,10 @@ static void sample_car(uint32_t player)
     body = MEM32(simulation + 4);
     if (!mapped(body, 0x1C4)) return;
     AcquireSRWLockExclusive(&lock);
-    for (i = 0; i < 16; ++i) {
+    for (i = 0; i < MAX_CARS; ++i) {
         if (cars[i].player == player || GetTickCount() - cars[i].tick > 2000) { slot = i; break; }
     }
-    if (slot < 16) {
+    if (slot < MAX_CARS) {
         cars[slot].player = player;
         cars[slot].vtable = MEM32(vehicle);
         cars[slot].x = MEMF(body + 0xC8); cars[slot].z = MEMF(body + 0xD0);
@@ -522,7 +523,7 @@ static void teleport_answer(const char *command, char *reply, size_t size)
         uint32_t primary = primary_player();
         size_t n = (size_t)snprintf(reply, size, "{\"cars\":[");
         AcquireSRWLockShared(&lock);
-        for (unsigned i = 0; i < 16 && n < size - 160; ++i) {
+        for (unsigned i = 0; i < MAX_CARS && n < size - 160; ++i) {
             if (!cars[i].player || GetTickCount() - cars[i].tick > 500) continue;
             n += (size_t)snprintf(reply + n, size - n,
                 "%s{\"id\":%u,\"vt\":%u,\"player\":%s,\"x\":%.6g,\"z\":%.6g,\"fx\":%.6g,\"fz\":%.6g}",

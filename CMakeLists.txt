@@ -177,6 +177,11 @@ add_executable(${PROJECT_NAME}
     src/geometry/thick_line.c
     src/geometry/vec3_rotate.c
     src/main.c
+    src/mm3_link.c
+    src/mm3_live.c
+    src/mm3_live_state.c
+    src/mm3_players.c
+    src/mm3_relaunch.c
     src/mm3_asset_cache.c
        src/mm3_host_video.c
     src/mm3_launcher.cpp
@@ -262,6 +267,14 @@ target_include_directories(${PROJECT_NAME} PRIVATE
 target_link_libraries(${PROJECT_NAME} PRIVATE xboxrecomp mm3_host_sdl3 mm3_imgui RmlUi::RmlUi
     ${MM3_RMLUI_BACKEND_LIBS} ${MM3_WIN32_LIBS})
 target_include_directories(${PROJECT_NAME} PRIVATE ${rmlui_SOURCE_DIR}/Backends)
+
+# Play with friends: the Rust helper goes beside the game when it has been built
+# (cargo build --release in link/). The game runs without it.
+set(MM3_LINK_EXE "${CMAKE_SOURCE_DIR}/link/target/release/mm3_link${CMAKE_EXECUTABLE_SUFFIX}")
+if(EXISTS "${MM3_LINK_EXE}")
+    add_custom_command(TARGET ${PROJECT_NAME} POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        "${MM3_LINK_EXE}" $<TARGET_FILE_DIR:${PROJECT_NAME}>)
+endif()
 
 # Focused offline checks; explicitly built, never part of the game build.
 # Each one links the platform layer, which supplies the <platform/xbox_winnt.h>

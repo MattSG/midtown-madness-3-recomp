@@ -65,3 +65,8 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
+
+## mm3_link
+
+The separate `mm3_link` program (`link/`) links iroh (Number Zero, MIT or
+Apache-2.0) and the other Rust crates listed in `link/Cargo.lock`.
