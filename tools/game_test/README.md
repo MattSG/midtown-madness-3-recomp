@@ -331,3 +331,9 @@ Use `RECOMP_TEXTURE_CACHE_REFERENCE=1` and `RECOMP_VSH_CACHE_REFERENCE=1`
 to repeat their respective draw paths before the cache shortcuts. Keep the
 save, scenario, rendering settings and backend matched. Shader cache
 contents, simulated traffic and cold asset streaming still affect results.
+
+## Clocks in split screen (`split_clocks.py`)
+
+`python tools/game_test/split_clocks.py <exe> <game_files> <save folder>` starts a Checkpoint race of four police cars with their
+sirens on and fails if anything runs faster for being drawn once for each player. `MM3_SPLIT_AUDIT=1` prints the same
+reports in any race of three or four (`src/mods/split_audit.c`).

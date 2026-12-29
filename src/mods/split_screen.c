@@ -23,7 +23,7 @@ extern void sub_001155DD_original(void), sub_00115015_original(void), sub_00115B
 extern void sub_000383AC(void), sub_000383BD(void);
 extern void sub_001EB222(void), sub_001F3830(void), sub_001F47E4(void);
 
-uint32_t mm3_split_count = 2, mm3_split_view, mm3_split_player;
+uint32_t mm3_split_count = 2, mm3_split_view, mm3_split_player, mm3_split_updates;
 static uint32_t s_pad[4];
 
 static int connected(uint32_t pad)
@@ -93,6 +93,8 @@ void mm3_split_rect(uint32_t out, uint32_t screen)
     uint32_t x = MEM32(screen), y = MEM32(screen + 4), w = MEM32(screen + 8), h = MEM32(screen + 12) / 2;
     uint32_t cell = mm3_split_count == 2 ? mm3_split_view * 2 :
                     mm3_split_count == 3 && mm3_split_view ? mm3_split_view + 1 : mm3_split_view;
+    if (!mm3_split_view) ++mm3_split_updates;
+    mm3_split_audit(mm3_split_view, mm3_split_count);
     if (!half()) w /= 2;
     MEM32(out) = x + (cell & 1) * w;
     MEM32(out + 4) = y + (cell >> 1) * h;
@@ -250,6 +252,52 @@ void sub_001F3163(void)
         }
     }
 }
+
+/* A camera inside a car hides the car, for its own view only: bit 1 of the car's word, and of two words in each of
+ * its parts, the second of which the title takes for every view but the first. ecx the part or car. */
+extern void sub_000DEA67_original(void), sub_000DE5BC_original(void), sub_000DE5A8_original(void), sub_000DFE41_original(void);
+
+static void put(uint32_t word, uint32_t bit, uint32_t on) { MEM32(word) = on ? MEM32(word) | bit : MEM32(word) & ~bit; }
+
+/* Hide a part and those under it: hide, view. */
+void sub_000DEA67(void)
+{
+    uint32_t part = g_ecx, hide = MEM8(g_esp + 4u), view = MEM32(g_esp + 8u), second = MEM32(part + 0x38u);
+    sub_000DEA67_original();
+    if (view < 2 || second & 4u) return;        /* 4: always hidden, and left alone */
+    put(part + 0x38u, 1, second & 1u);
+    put(part + 0x34u + (view & 1u) * 4u, MM3_SPLIT_BIT(1, view), hide);
+}
+
+/* Is a part hidden from this view? */
+void sub_000DE5BC(void)
+{
+    uint32_t view = MEM32(g_esp + 4u);
+    if (view < 2) { sub_000DE5BC_original(); return; }
+    g_eax = (MEM32(g_ecx + 0x34u + (view & 1u) * 4u) & MM3_SPLIT_BIT(1, view)) != 0;
+    g_esp += 8u;
+}
+
+/* Is the car of a part out of this view's sight? */
+void sub_000DE5A8(void)
+{
+    uint32_t view = MEM32(g_esp + 4u);
+    if (view < 2) { sub_000DE5A8_original(); return; }
+    g_eax = MEM32(MM3_SPLIT_CAR(MEM32(g_ecx + 4u), view)) & MM3_SPLIT_BIT(2, view) ? 2u : 0u;
+    g_esp += 8u;
+}
+
+/* Hide a car: hide, view. */
+void sub_000DFE41(void)
+{
+    uint32_t car = g_ecx, hide = MEM8(g_esp + 4u), view = MEM32(g_esp + 8u), past = car + 0x11Cu + view * 4u, was;
+    if (view < 2) { sub_000DFE41_original(); return; }
+    was = MEM32(past);
+    sub_000DFE41_original();
+    MEM32(past) = was;
+    put(MM3_SPLIT_CAR(car, view), MM3_SPLIT_BIT(1, view), hide);
+}
+
 /* The table of hiding buildings: the title makes and ends the parts of its own two slots. */
 static void slots(uint32_t table, void (*part)(void))
 {
