@@ -1,5 +1,6 @@
 /* Friend codes reach a command line: only letters and digits may pass. */
 #undef NDEBUG
+#define _GNU_SOURCE
 #include <assert.h>
 #include "../src/mm3_link.c"
 #if !defined(_WIN32)
