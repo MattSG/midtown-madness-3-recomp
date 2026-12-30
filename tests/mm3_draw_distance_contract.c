@@ -35,9 +35,30 @@ static void flare_budget(uint32_t caller,uint32_t capacity,uint32_t expected) {
     assert(flare_capacity==expected && g_eax==0xC0FFEE && g_esp==stack+12);
     assert(g_ecx==0x55 && g_edx==0x66 && g_ebp==0x77 && g_seh_ebp==0x88);
 }
+static void city_load_priority(void)
+{
+    const uint32_t city = 0x70000, cells = 0x90000, position = 0xA0000;
+    MEM32(city + 0x15010) = 3;
+    MEM32(city + 0x15014) = 3;
+    MEMF(city + 0x1505C) = 400;
+    MEM32(city + 0x15304) = cells;
+    MEMF(position) = 790;
+    MEMF(position + 8) = 600;
+    mm3_city_reach = 1;
+    /* Current block first, then the tile just across the east boundary.
+     * A block-centre search would schedule the northern tile first. */
+    assert(mm3_city_nearest(city, 1, 1, position) == 0x00010001);
+    MEM32(cells + 4 * 4) = 1;
+    assert(mm3_city_nearest(city, 1, 1, position) == 0x00010002);
+    MEMF(position) = 410;
+    assert(mm3_city_nearest(city, 1, 1, position) == 0x00010000);
+    assert(mm3_city_nearest(city, 1, 1, 0) == 0x00000001);
+}
+
 int main(int argc,char **argv) {
     uint32_t expected=argc>1?(uint32_t)strtoul(argv[1],NULL,10):1024u;
     g_xbox_mem_offset=(ptrdiff_t)memory;
+    city_load_priority();
     enabled=0; flare_budget(0x0022C89E,256,256);
     enabled=1; flare_budget(0x0022C89E,256,expected);
     flare_budget(0x0022C89F,256,256);

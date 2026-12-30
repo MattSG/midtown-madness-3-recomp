@@ -128,6 +128,22 @@ require opponents, motion, at most the configured backward travel and no net
 reversal beyond 1 unit. Raw samples remain available even on a failed verdict.
 This is a short functional regression oracle, not a handling-parity benchmark.
 
+## City geometry checks
+
+Run the wall and ground sweep from a Cruise-capable copied save. A section
+keeps the run shorter. Omit `--part` to attempt the whole city or use
+`--point X Z --capture` for a known location.
+
+```powershell
+python tools/game_test/wall_sweep.py --exe build/RelWithDebInfo/mm3_recomp.exe --game game_files --save C:/path/to/save-template --city washington --part 1/3
+```
+
+The sweep records wall-table occupancy and refusal counts from
+`MM3_WALL_TRACE=1` and checks the loaded ground tiles around each settled
+position. A block centre without usable collision is recorded as skipped.
+Ground residency verifies the tile is loaded. Review captures for missing
+polygons, materials and transitions during motion.
+
 ## Harness regression checks
 
 ```powershell

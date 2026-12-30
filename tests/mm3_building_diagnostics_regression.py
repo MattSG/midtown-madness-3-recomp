@@ -39,6 +39,8 @@ static void trace_log(const char *format,...){
 #define MM3_BUILDING_FLUSH() (++flushes)
 #include "mm3_building_diagnostics.c"
 
+void mm3_wall_refused(unsigned stream) { (void)stream; }
+
 ptrdiff_t g_xbox_mem_offset;
 /* Test double for the runtime's xbox_GuestRead: the same host-checked read, over
  * this fixture's guest RAM at g_xbox_mem_offset. */

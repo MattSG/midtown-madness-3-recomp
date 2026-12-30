@@ -139,10 +139,10 @@ int main(int argc, char **argv)
     g_esp = stack;
     sub_001630A7();
     assert(g_esp == stack + 4 && g_eax == 0x150000u);
-    assert(MEM32(g_eax + 0x1ED0) == 0x3000u * (scale > 1 ? 5u : 1u));
-    assert(MEM32(g_eax + 0x1F2C) == 0x800u * (scale > 1 ? 5u : 1u));
-    assert(MEM32(g_eax + 0x1F88) == 0x200u * (scale > 1 ? 5u : 1u));
-    assert(MEM32(g_eax + 0x48) == 0x600u * (scale > 1 ? 5u : 1u));
+    assert(MEM32(g_eax + 0x1ED0) == (scale > 1 ? 0xFFFCu : 0x3000u));
+    assert(MEM32(g_eax + 0x1F2C) == (scale > 1 ? 0x3000u : 0x800u));
+    assert(MEM32(g_eax + 0x1F88) == (scale > 1 ? 0x1000u : 0x200u));
+    assert(MEM32(g_eax + 0x48) == (scale > 1 ? 0x3000u : 0x600u));
     assert(MEM32(g_eax + 0x1ED0) < 0x10000u);
     for (int on = 0; on <= 1; ++on) {
         lod_enabled = on; g_esp = stack; g_eax = 0x12340000;

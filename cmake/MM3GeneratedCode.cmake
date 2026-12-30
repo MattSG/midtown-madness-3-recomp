@@ -83,6 +83,8 @@ function(mm3_prepare_generated_sources out RECOMP_GEN_DIR)
     list(APPEND MM3_DEFINITION_ONLY_FUNCTIONS sub_000CC242 sub_000CE547 sub_000CE60F sub_00079626)
     # Street props (src/mm3_prop_budget.c): model queue allocator, the city renderer's draw.
     list(APPEND MM3_DEFINITION_ONLY_FUNCTIONS sub_00168BDD sub_0016A476)
+    # Building walls (src/mm3_wall_queue.c): the allocators of a pass's tables, and their draw.
+    list(APPEND MM3_DEFINITION_ONLY_FUNCTIONS sub_00162DE7 sub_00162E6D sub_00162EBA sub_00162EF3 sub_00163481)
     # Opponents never finish: race start, the script run that checkpoint reports end in.
     list(APPEND MM3_DEFINITION_ONLY_FUNCTIONS sub_001F937C sub_00214F74)
     # The first XAPI worker's entry: main.c wraps it to register the main worker thread.
