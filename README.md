@@ -5,31 +5,42 @@
 [![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-blue)](LICENSE)
 
 Play the original Xbox racing game **Midtown Madness 3** natively on Windows and
-Linux, without an emulator. Your own disc is translated to native x64 code by
-[xboxrecomp](https://github.com/MattSG/xboxrecomp), with widescreen, high
-resolutions, smooth motion, split screen and mods.
+Linux, without an emulator: sharper, smoother, in widescreen, and with friends.
 
-**No game files are included: you need a dump of your own disc.** The project is
-experimental and AI-assisted.
+[![Promo video of the Midtown Madness 3 PC port](docs/media/promo.webp)](https://github.com/MattSG/midtown-madness-3-recomp/blob/media/mm3-promo.mp4)
 
-| | | |
-|---|---|---|
-| ![Midtown Madness 3 PC port: driving a van through Paris](docs/media/paris-day.jpg) | ![Midtown Madness 3 PC port: Paris at night](docs/media/paris-night.jpg) | ![Midtown Madness 3 PC port: Paris street, bumper camera](docs/media/paris-street.jpg) |
+[**Watch the video**](https://github.com/MattSG/midtown-madness-3-recomp/blob/media/mm3-promo.mp4) (55 seconds, no sound)
+
+**No game files are included: you need a dump of your own disc.** The builder
+translates it to native x64 code with [xboxrecomp](https://github.com/MattSG/xboxrecomp).
+The project is experimental and AI-assisted.
+
+## Before and after
+
+The same spots in the port, with the original picture settings and with the graphics
+options turned up:
+
+![Eiffel Tower with original settings and enhanced: thin girders instead of jagged beams](docs/media/graphics-eiffel.jpg)
+![Paris street with original settings and enhanced: sharp windows, balconies and leaves](docs/media/graphics-street.jpg)
 
 ## Features
 
-- **Modern display:** widescreen with the HUD at the screen edges, high
-  resolutions, adjustable field of view, Vulkan and Direct3D 12.
-- **High frame rates:** optional frame interpolation for smooth motion while the
-  game keeps its original 30 Hz physics.
-- **Better picture:** longer draw distance, anti-aliasing and sharper reflections,
-  plus optional ambient occlusion, sun shafts and bloom.
+- **Modern picture:** widescreen, up to 4x resolution, longer draw distance,
+  anti-aliasing and sharper reflections, plus optional ambient occlusion, bounced
+  light, sun shafts and bloom.
+- **Smooth motion:** optional frame interpolation above 30 fps, while the game keeps
+  its original 30 Hz physics.
 - **Split screen for 2 to 4 players** in Cruise and Checkpoint races.
-- **Online play with a friend code** and no port forwarding
-  ([experimental, source builds only for now](docs/ONLINE.md)).
+- **Online play for up to 64** through the game's own Xbox Live menus, with a friend
+  code and no port forwarding ([experimental, source builds only for now](docs/ONLINE.md)).
 - **Controllers, keyboard and mouse**, with remappable controls.
-- **Mods:** bug fixes, difficulty, car damage and unlocks, each with its own switch.
+- **Mods:** bug fixes, difficulty, car damage, unlocks and cartoon graphics, each with
+  its own switch.
 - **Xbox saves:** import your original progress.
+
+| Split screen for four | 64 cars online (test players) | Cartoon graphics |
+|---|---|---|
+| ![Four-player split screen](docs/media/split-screen.jpg) | ![Capture the Gold with 64 cars](docs/media/online-64.jpg) | ![Cartoon graphics at the Arc de Triomphe](docs/media/cartoon.jpg) |
 
 [All settings and mods](docs/SETTINGS.md)
 
@@ -92,7 +103,7 @@ sudo pacman -S --needed base-devel git python cmake ninja pkgconf openssl ffmpeg
 
 ## Import an Xbox save
 
-Press **Import save** in the builder and pick the `UDATA` folder, its `4d53002a`
+In the builder, press **Import save** and pick the `UDATA` folder, its `4d53002a`
 folder or a single save. The builder signs a copy for this port, because the game
 shows unsigned saves as damaged. An existing save with the same name is moved to
 `save-backups`.
