@@ -1,6 +1,7 @@
 /* The shared state behind mm3_live.c. The packet is written field by field,
  * little-endian, so builds for different systems agree. */
 #include <ctype.h>
+#include <math.h>
 #include <string.h>
 #include "mm3_live_state.h"
 
@@ -300,4 +301,18 @@ int live_list(const uint8_t *row, int n, int max, int page, int *show)
     }
     for (i = 0; i < n; i++) if (keep[i]) show[out++] = i;
     return out;
+}
+
+void live_tags(LiveTag *tag, int n)
+{
+    /* Letters are 10 wide, 7 in 16:9; the list ends at 185, 140 in 16:9. */
+    for (int i = 0; i < n; i++) {
+        LiveTag *a = &tag[i];
+        a->hide = a->x - 5.0f * (float)a->length < 150.0f && a->y < 300.0f;
+        for (int k = 0; k < n && !a->hide; k++) {
+            const LiveTag *b = &tag[k];
+            if (k == i || b->distance > a->distance || (b->distance == a->distance && k > i)) continue;
+            a->hide = fabsf(a->x - b->x) < 5.0f * (float)(a->length + b->length) && fabsf(a->y - b->y) < 14.0f;
+        }
+    }
 }

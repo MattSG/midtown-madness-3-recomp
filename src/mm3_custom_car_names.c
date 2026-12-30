@@ -46,6 +46,28 @@ static const struct {
     { "SID_CAR_SHORT_9014", "Lamborghini Aventador" }
 };
 
+/* "Select a gamertag, or press Y to create a new account." and "No user accounts
+ * were found. Press A to launch the Xbox Dashboard to create a new user.", in the
+ * game's five languages: only the first part, as this port makes no accounts
+ * (mm3_live.c). output is a guest wstring: +4 the text or, from +18 = 8 on, a
+ * pointer to it, +14 its length. */
+static void without_new_account(uint32_t output, uint32_t key)
+{
+    static const char *const parts[] = { ", or ", " ou ", " oder ", " o ", ". " };
+    int select = xbox_guest_cstring_equals(key, "SID_OL_SELECT_ACCOUNT");
+    uint32_t n = MEM32(output + 0x14), text = MEM32(output + 0x18) >= 8 ? MEM32(output + 4) : output + 4, at, i, k;
+    if (!select && !xbox_guest_cstring_equals(key, "SID_OL_ERROR_NO_ACCOUNT")) return;
+    for (at = 0; at + 1 < n; ++at)
+        for (i = select ? 0 : 4; i < (select ? 4u : 5u); ++i) {
+            for (k = 0; parts[i][k] && at + k < n && MEM16(text + (at + k) * 2) == (uint8_t)parts[i][k]; ++k) {}
+            if (parts[i][k]) continue;
+            MEM16(text + at * 2) = '.';
+            MEM16(text + at * 2 + 2) = 0;
+            MEM32(output + 0x14) = at + 1;
+            return;
+        }
+}
+
 void sub_0011C194(void)
 {
     uint32_t entry_sp = g_esp;
@@ -63,6 +85,7 @@ void sub_0011C194(void)
         }
     if (!value) {
         sub_0011C194_original();
+        without_new_account(output, key);
         return;
     }
 

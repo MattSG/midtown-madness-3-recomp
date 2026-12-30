@@ -156,6 +156,28 @@ int main(void)
         assert(g_ecx == 0xBAD && g_ebx == 0xBAD && g_fp_top == 7);
         assert(MEM32(output) == 0x12345678);
     }
+    {
+        static const char *const texts[][3] = {
+            {"SID_OL_SELECT_ACCOUNT", "Select a gamertag, or press Y to create a new account.", "Select a gamertag."},
+            {"SID_OL_SELECT_ACCOUNT", "Choisissez une identit\xe9 ou appuyez sur Y pour cr\xe9" "er un compte.", "Choisissez une identit\xe9."},
+            {"SID_OL_SELECT_ACCOUNT", "W\xe4hlen Sie eine Spielerkennung oder dr\xfc" "cken Sie Y.", "W\xe4hlen Sie eine Spielerkennung."},
+            {"SID_OL_SELECT_ACCOUNT", "Seleziona un tag giocatore o premi il pulsante Y.", "Seleziona un tag giocatore."},
+            {"SID_OL_ERROR_NO_ACCOUNT", "Keine Benutzer-Kontos gefunden. M\xf6" "chten Sie?", "Keine Benutzer-Kontos gefunden."},
+            {"SID_OL_SELECT_ACCOUNT", "", ""},
+            {"SID_OL_SIGN_IN", "Now or never. Then", "Now or never. Then"},
+        };
+        for (i = 0; i < sizeof texts / sizeof texts[0]; ++i) {
+            size_t length = strlen(texts[i][1]), want = strlen(texts[i][2]);
+            initialize(texts[i][0]);
+            for (j = 0; j <= length; ++j) MEM16(heap_text + (uint32_t)j * 2u) = (unsigned char)texts[i][1][j];
+            MEM32(output + 4) = heap_text;
+            MEM32(output + 0x14) = (uint32_t)length;
+            MEM32(output + 0x18) = 63;
+            sub_0011C194();
+            assert(MEM32(output + 0x14) == want);
+            for (j = 0; j <= want; ++j) assert(MEM16(heap_text + (uint32_t)j * 2u) == (unsigned char)texts[i][2][j]);
+        }
+    }
     puts("PASS: 27 custom car labels, RET 8, guest string ownership, full register state and exact stock passthrough");
     return 0;
 }

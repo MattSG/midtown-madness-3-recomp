@@ -225,6 +225,20 @@ void sub_00184593(void)
     g_esi = esi;
 }
 
+/* A message for a player (EAX, five arguments) with no connection is for this
+ * screen; for each stand-in it would show once more. */
+extern void sub_00200ACC_original(void);
+void sub_00200ACC(void)
+{
+    for (int i = 0; i < s_standins; i++)
+        if (s_standin[i] == g_eax) {
+            g_eax = 1;
+            g_esp += 24;
+            return;
+        }
+    sub_00200ACC_original();
+}
+
 /* +380 of the list is a ring of its players: +8 of a link the player. */
 static uint32_t player_after(uint32_t *link)
 {
@@ -352,8 +366,93 @@ static void with_list(void (*draw)(void), int max, int pages)
 }
 
 extern void sub_00115B9E_original(void), sub_00241E8F_original(void);
-void mm3_players_race_list(void) { with_list(sub_00115B9E_original, 14, 0); }   /* down to the map; mods/split_screen.c */
+void mm3_players_race_list(void) { with_list(sub_00115B9E_original, 13, 0); }   /* down to the map; mods/split_screen.c */
 void sub_00241E8F(void) { with_list(sub_00241E8F_original, 10, 1); }
+
+/* Before a race the screen is black until the city around the start has been read
+ * from disk: (game, ask for more now), AL 1 and the game's +C0 cleared when it has.
+ * The game looks once a tick, and only a moment with nothing being read passes, which
+ * left 1 to 6 seconds of black; most of each tick is free for it. That is the ground only: the walls get half a second more. */
+extern void sub_0020894C_original(void);
+extern void sub_0016E884(void);
+void sub_0020894C(void)
+{
+    static uint32_t ready, last;
+    uint32_t esp = g_esp, game = MEM32(esp + 4), ask = MEM32(esp + 8), end = GetTickCount() + 24;
+    uint32_t ebx = g_ebx, session = MEM32(0x3C5CDC), started = MEM8(session + 0x72);
+    sub_0020894C_original();
+    if (ask) return;
+    if (GetTickCount() - last > 1000) ready = 0; /* another race */
+    for (;;) {
+        last = GetTickCount();
+        /* It also fails while anything at all is being read, so the first time counts. */
+        if (!ready && (g_eax & 0xFF)) ready = last | 1;
+        if (ready && last - ready > 500 && last - ready < 0x80000000u) {
+            ready = 0;
+            MEM8(game + 0xC0) = 0;
+            if (MEM8(game + 0x38A)) MEM8(session + 0x72) = 1;
+            g_eax = 1;
+            return;
+        }
+        if ((int32_t)(end - GetTickCount()) <= 0) break;
+        Sleep(1);
+        /* The city's own step (positions, count, seconds), called as the check calls it:
+         * the city is at ebp-14 and the positions at ebp-38 of its frame, ebp being esp-4. */
+        g_ebx = MEM32(esp - 0x18);
+        g_esp = esp - 0x40;
+        for (uint32_t i = 0; i < MEM32(session + 0x50) && i < 2; i++)
+            for (uint32_t k = 0; k < 12; k += 4)
+                MEM32(esp - 0x3C + i * 12 + k) = MEM32(MEM32(session + 0x54 + i * 4) + 0x34 + k);
+        PUSH32(g_esp, MEM32(0x384D04));
+        PUSH32(g_esp, MEM32(session + 0x50));
+        PUSH32(g_esp, esp - 0x3C);
+        PUSH32(g_esp, 0x002089FCu);
+        sub_0016E884();
+        g_ebx = ebx;
+        g_esp = esp;
+        MEM32(esp + 4) = game;
+        MEM32(esp + 8) = 0;
+        sub_0020894C_original();
+    }
+    /* Not yet: undo what the check did on finding the ground. */
+    MEM8(game + 0xC0) = 1;
+    MEM8(session + 0x72) = (uint8_t)started;
+    g_eax = 0;
+}
+
+/* The names over cars: 407DE8 to 407DEC, 38 bytes each. +0 the distance, +4 and
+ * +8 where on screen, +24 the name's length, +34 whose (DE: not a car), +35 what
+ * to show: 1 the name, 2 the arrow. With a crowd the names cover each other. */
+extern void sub_001093BB_original(void);
+void sub_001093BB(void)
+{
+    static LiveTag tag[256];
+    uint8_t flags[256];
+    uint32_t at = MEM32(0x407DE8u), n = (MEM32(0x407DECu) - at) / 0x38u;
+    int crowd = n > 8 && n <= 256 && !mm3_split_cameras();
+    if (crowd) {
+        for (uint32_t i = 0; i < n; i++) {
+            uint32_t car = at + i * 0x38u;
+            tag[i] = (LiveTag){MEMF(car), MEMF(car + 4), MEMF(car + 8), (int)MEM32(car + 0x24), 0};
+        }
+        live_tags(tag, (int)n);
+        for (uint32_t i = 0; i < n; i++) {
+            flags[i] = MEM8(at + i * 0x38u + 0x35);
+            if (tag[i].hide && MEM8(at + i * 0x38u + 0x34) != 0xDE) MEM8(at + i * 0x38u + 0x35) &= ~1;
+        }
+    }
+    sub_001093BB_original();
+    if (crowd) for (uint32_t i = 0; i < n; i++) MEM8(at + i * 0x38u + 0x35) = flags[i];
+}
+
+/* A colour (ECX) for the list, the map and the names: 0 to 7 a player's, 8 and 9
+ * a team's, the rest grey. Past those the players' come round again. */
+extern void sub_002414D8_original(void);
+void sub_002414D8(void)
+{
+    if (g_ecx >= 10 && g_ecx < LIVE_ROOM) g_ecx %= 8;
+    sub_002414D8_original();
+}
 
 static int contains(const char *text, uint32_t length, const char *word)
 {

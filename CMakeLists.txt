@@ -181,7 +181,6 @@ add_executable(${PROJECT_NAME}
     src/mm3_live.c
     src/mm3_live_state.c
     src/mm3_players.c
-    src/mm3_relaunch.c
     src/mm3_asset_cache.c
        src/mm3_host_video.c
     src/mm3_launcher.cpp

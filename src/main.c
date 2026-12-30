@@ -3,7 +3,6 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include "platform/xbox_winnt.h"
-#include "mm3_relaunch.h"
 
 #include <xbox/xboxrecomp.h>
 
@@ -303,8 +302,6 @@ int main(void)
     void *xbe_data = NULL;
     size_t xbe_size = 0;
 
-    const char *started = getenv("RECOMP_PB_EXEC");
-    mm3_relaunch_remember(started && *started);
     mm3_configure_diagnostics();
     setvbuf(stdout, NULL, _IONBF, 0);
     /* Unbuffered redirected stderr made diagnostic formatting issue many

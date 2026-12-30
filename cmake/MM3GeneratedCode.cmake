@@ -56,6 +56,8 @@ function(mm3_prepare_generated_sources out RECOMP_GEN_DIR)
     list(APPEND MM3_DEFINITION_ONLY_FUNCTIONS sub_0016AEDB sub_000E1F49 sub_001D137B)
     # Preserve same-chunk near-camera calls to the chase-distance adjustment.
     list(APPEND MM3_DEFINITION_ONLY_FUNCTIONS sub_001EEC53)
+    # Widescreen: the race's menus, for whether players are being waited for.
+    list(APPEND MM3_DEFINITION_ONLY_FUNCTIONS sub_001272F4)
     # Cache map texture ownership at native load/reconfiguration/destruction boundaries.
     list(APPEND MM3_DEFINITION_ONLY_FUNCTIONS sub_0011C742 sub_0011CAAC sub_0007CEC3)
     # Preserve same-chunk locale calls to the custom vehicle-name extension.
@@ -97,13 +99,18 @@ function(mm3_prepare_generated_sources out RECOMP_GEN_DIR)
         sub_00296382 sub_0029638D sub_00296398 sub_002963A3 sub_002963AE sub_002963B9 sub_002963DB
         sub_002963FC sub_0029641D sub_00296428 sub_00296433 sub_0029643E sub_0029644D sub_00296458
         sub_0029647A sub_0029649C sub_002967CF sub_002968BA sub_00182CCB sub_00229D00
+        sub_0010E52D                # the sign-in screen, without New Account
         sub_0010B30F                # the PLAYERS option of a linked game
         sub_001216FC sub_00124270 sub_001217A5   # its System Link names
         sub_001F734A sub_001F735E   # numbers a joiner is told
         sub_00088ADE                # says what stopped a race script
         sub_00241E8F                # the players after a race, when too many to fit
+        sub_0020894C                # a race's black screen waits for its city
+        sub_001093BB                # the names over cars, likewise
+        sub_002414D8                # a player's colour
         sub_002B2320                # how many consoles the network library can reach
         sub_00184593                # a race starts: cars for a test's stand-ins
+        sub_00200ACC                # shows a player a message: not a stand-in
         sub_00202777)               # its player numbers; stand-ins of a test (MM3_TEST_PLAYERS)
     if(MM3_UNLOCK_ALL_CARS)
         list(APPEND MM3_DEFINITION_ONLY_FUNCTIONS sub_001DEA30)

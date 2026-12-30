@@ -152,6 +152,13 @@ int main(void)
         assert(live_list(row, 66, 10, 8, show) == 10 && show[1] == 1);
     }
 
+    {   /* The nearest name wins, a far one beside it stays, one over the player list goes. */
+        LiveTag tag[] = { {40, 400, 200, 7, 0}, {10, 420, 205, 7, 0}, {50, 560, 200, 7, 0}, {5, 60, 200, 7, 0},
+                          {10, 425, 230, 7, 0}, {10, 420, 205, 7, 0} };
+        live_tags(tag, 6);
+        assert(tag[0].hide && !tag[1].hide && !tag[2].hide && tag[3].hide && !tag[4].hide && tag[5].hide);
+    }
+
     /* Signing out is leaving. */
     tell(&a, &b, 9000);
     a.me.state = 0;

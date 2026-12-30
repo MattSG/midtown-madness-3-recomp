@@ -17,7 +17,6 @@ In the Xbox Live menu:
 - **Host Game** creates a race. **Quick Match** and **OptiMatch** find the races of
   the players linked by the code, not of strangers.
 - **Friends** lists everyone linked by the code. From a lobby, press Y to invite.
-- **New Account** closes the game and opens the launcher, where your name is set.
 - Leaderboards and downloads do nothing: Microsoft's servers for them are gone.
 
 System Link in the same menu works too, with the same names but
