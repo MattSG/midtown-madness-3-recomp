@@ -158,6 +158,16 @@ int main(void)
         live_tags(tag, 6);
         assert(tag[0].hide && !tag[1].hide && !tag[2].hide && tag[3].hide && !tag[4].hide && tag[5].hide);
     }
+    {   /* Only the nearest few, though there is room for all. */
+        LiveTag tag[20];
+        for (int i = 0; i < 20; i++) tag[i] = (LiveTag){(float)(100 - i), 400, 20.0f * (float)i, 7, 0};
+        live_tags(tag, 20);
+        for (int i = 0; i < 20; i++) assert(tag[i].hide == (i < 20 - TAGS));
+        tag[19].x = 700;                        /* off screen: the next one gets its place */
+        tag[0].distance = 141; tag[0].x = 200;
+        live_tags(tag, 20);
+        for (int i = 0; i < 20; i++) assert(tag[i].hide == (i < 19 - TAGS || i == 19));
+    }
 
     /* Signing out is leaving. */
     tell(&a, &b, 9000);

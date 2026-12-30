@@ -266,6 +266,33 @@ static int intro_sprite(const NvOverlayDraw *d, float xlo, float xhi)
     return fabsf(x - s_sprite_x) < 1.0f;
 }
 
+/* The dimmer behind a dialog over the race comes in one draw with the fill of
+ * the dialog's panel: only the dimmer, which ends at the screen's edges, is to
+ * stay wide. Tiles of one image have no primitive as wide as the screen. */
+static int at_edge(float x, float gw)
+{
+    return x <= RECOMP_FULL_SPAN_SLACK || x >= gw - RECOMP_FULL_SPAN_SLACK;
+}
+
+static int dimmer_with_panels(const NvOverlayDraw *d, float gw)
+{
+    int spans = 0, inside = 0;
+    uint32_t i, k;
+    for (i = 0; d->per && i + d->per <= d->ni; i += d->per) {
+        float lo = 1e30f, hi = -1e30f;
+        for (k = 0; k < d->per; ++k) {
+            uint32_t v = d->idx[i + k] - d->lo;
+            if (v >= d->count) return 0;
+            if (d->pos[v][0] < lo) lo = d->pos[v][0];
+            if (d->pos[v][0] > hi) hi = d->pos[v][0];
+        }
+        if (RECOMP_SPANS(lo, hi, gw)) spans = 1;
+        else if (!at_edge(lo, gw) && !at_edge(hi, gw)) inside = 1;
+        else return 0;
+    }
+    return spans && inside;
+}
+
 static int place(const NvOverlayDraw *d, float *dx, float *squeeze, float *shift)
 {
     float xlo = d->x0, xhi = d->x1, ylo = d->y0, yhi = d->y1;
@@ -297,7 +324,13 @@ static int place(const NvOverlayDraw *d, float *dx, float *squeeze, float *shift
      * pause menu, the dimmer behind the results) spans like the scene and
      * is no menu background: the 2D over it keeps the race's placement. */
     if (d->reads_wide && wide_x && tall) s_frame_world = 1;
-    else if (s_frame_world && wide_x && tall && d->textured && !hud_texture(d->tex)) return 0;
+    else if (s_frame_world && wide_x && tall && d->textured && !hud_texture(d->tex)) {
+        if (!dx || !hud_active() || !dimmer_with_panels(d, gw)) return 0;
+        *squeeze = narrow;
+        for (k = 0; k < d->count; ++k)
+            dx[k] = at_edge(d->pos[k][0], gw) ? (d->pos[k][0] - gw * 0.5f) * (1.0f / narrow - 1.0f) : 0.0f;
+        return 1;
+    }
     map_part = hud_active() && d->textured && !d->reads_wide ? mm3_map_texture_role(d->tex) : 0;
     if (map_part != 1 && map_part != 2) map_part = 0;
     if (route_n == d->ni) map_part = 2;

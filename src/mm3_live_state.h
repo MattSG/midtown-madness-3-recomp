@@ -75,8 +75,9 @@ int live_search(const LiveState *s, int mode, int city, int car_class, int skill
 #define LIST_ME   2
 int live_list(const uint8_t *row, int n, int max, int page, int *show);
 
-/* The names over n cars, on a 640x480 screen: sets hide where a nearer car's
- * name or the player list is in the way. */
+/* The names over n cars, on a 640x480 screen: shows the nearest TAGS that are on it
+ * and not behind a nearer one's name or the player list. */
+#define TAGS 8
 typedef struct { float distance, x, y; int length, hide; } LiveTag;
 void live_tags(LiveTag *tag, int n);
 

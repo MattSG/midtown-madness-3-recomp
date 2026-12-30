@@ -305,14 +305,21 @@ int live_list(const uint8_t *row, int n, int max, int page, int *show)
 
 void live_tags(LiveTag *tag, int n)
 {
-    /* Letters are 10 wide, 7 in 16:9; the list ends at 185, 140 in 16:9. */
-    for (int i = 0; i < n; i++) {
-        LiveTag *a = &tag[i];
-        a->hide = a->x - 5.0f * (float)a->length < 150.0f && a->y < 300.0f;
+    int shown = 0;
+    for (int i = 0; i < n; i++) tag[i].hide = -1;
+    /* Nearest first. 140 is as far as the game itself shows a name. */
+    for (int left = n; left > 0; left--) {
+        LiveTag *a = NULL;
+        for (int i = 0; i < n; i++)
+            if (tag[i].hide < 0 && (!a || tag[i].distance < a->distance)) a = &tag[i];
+        /* Letters are 10 wide, 7 in 16:9; the list ends at 185, 140 in 16:9. */
+        a->hide = shown >= TAGS || a->distance > 140.0f || a->x < 0.0f || a->x > 640.0f ||
+                  (a->x - 5.0f * (float)a->length < 150.0f && a->y < 300.0f);
         for (int k = 0; k < n && !a->hide; k++) {
             const LiveTag *b = &tag[k];
-            if (k == i || b->distance > a->distance || (b->distance == a->distance && k > i)) continue;
-            a->hide = fabsf(a->x - b->x) < 5.0f * (float)(a->length + b->length) && fabsf(a->y - b->y) < 14.0f;
+            a->hide = b != a && !b->hide && fabsf(a->x - b->x) < 5.0f * (float)(a->length + b->length) &&
+                      fabsf(a->y - b->y) < 14.0f;
         }
+        shown += !a->hide;
     }
 }

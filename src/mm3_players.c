@@ -421,15 +421,18 @@ void sub_0020894C(void)
 }
 
 /* The names over cars: 407DE8 to 407DEC, 38 bytes each. +0 the distance, +4 and
- * +8 where on screen, +24 the name's length, +34 whose (DE: not a car), +35 what
- * to show: 1 the name, 2 the arrow. With a crowd the names cover each other. */
+ * +8 where on screen, +24 the name's length, +30 how much of a symbol to show (who
+ * has the rabbit, and stays), +34 whose (DE: not a car), +35 what to show: 1 the
+ * name, 2 the arrow. With more than the disc's eight players only the nearest have any. */
 extern void sub_001093BB_original(void);
 void sub_001093BB(void)
 {
     static LiveTag tag[256];
     uint8_t flags[256];
     uint32_t at = MEM32(0x407DE8u), n = (MEM32(0x407DECu) - at) / 0x38u;
-    int crowd = n > 8 && n <= 256 && !mm3_split_cameras();
+    uint32_t link = 0, players = 0;
+    while (players < 9 && player_after(&link)) players++;
+    int crowd = players > 8 && n <= 256;
     if (crowd) {
         for (uint32_t i = 0; i < n; i++) {
             uint32_t car = at + i * 0x38u;
@@ -437,8 +440,9 @@ void sub_001093BB(void)
         }
         live_tags(tag, (int)n);
         for (uint32_t i = 0; i < n; i++) {
-            flags[i] = MEM8(at + i * 0x38u + 0x35);
-            if (tag[i].hide && MEM8(at + i * 0x38u + 0x34) != 0xDE) MEM8(at + i * 0x38u + 0x35) &= ~1;
+            uint32_t car = at + i * 0x38u;
+            flags[i] = MEM8(car + 0x35);
+            if (tag[i].hide && MEM8(car + 0x34) != 0xDE && !(MEMF(car + 0x30) > 0)) MEM8(car + 0x35) = 0;
         }
     }
     sub_001093BB_original();

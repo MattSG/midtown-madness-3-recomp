@@ -17,7 +17,9 @@ In the Xbox Live menu:
 - **Host Game** creates a race. **Quick Match** and **OptiMatch** find the races of
   the players linked by the code, not of strangers.
 - **Friends** lists everyone linked by the code. From a lobby, press Y to invite.
-- Leaderboards and downloads do nothing: Microsoft's servers for them are gone.
+- Downloads, Recent Players, Send Feedback and the voice settings are left out: their
+  servers are gone, and there is no voice chat. What is left for a friend in the lobby
+  or pause menu is the host's Kick.
 
 System Link in the same menu works too, with the same names but
 no invites. Everyone in a race
@@ -54,6 +56,8 @@ All six game modes ran with 62.
 
 The player list in a race stops above the map: your own row, the first of each team and the rows
 around yours. The results show everyone in turn, a new page every 4 seconds. The lobby scrolls.
+With more than 8 players, only the 8 nearest cars in view have a name over them, and a name
+behind a nearer one is hidden. Whoever holds the rabbit always has one.
 
 ## By address instead
 

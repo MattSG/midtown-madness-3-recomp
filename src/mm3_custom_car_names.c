@@ -46,19 +46,42 @@ static const struct {
     { "SID_CAR_SHORT_9014", "Lamborghini Aventador" }
 };
 
-/* "Select a gamertag, or press Y to create a new account." and "No user accounts
- * were found. Press A to launch the Xbox Dashboard to create a new user.", in the
- * game's five languages: only the first part, as this port makes no accounts
- * (mm3_live.c). output is a guest wstring: +4 the text or, from +18 = 8 on, a
- * pointer to it, +14 its length. */
+/* Texts about Microsoft's service, for what the linked players have instead, and
+ * the help for Options without the game demos (mm3_menu_cuts.c).
+ * Latin-1, in the order of the game's language number (3C5648). */
+static const struct {
+    const char *key;
+    const char *value[5];
+} online_texts[] = {
+    { "SID_OL_ERROR_NO_ACCOUNT", {
+        "To play online, choose Host or Join under Network in the launcher.",
+        "Pour jouer en ligne, choisissez Host ou Join sous Network dans le launcher.",
+        "Um online zu spielen, im Launcher unter Network Host oder Join w\xe4hlen.",
+        "Per giocare online, scegli Host o Join in Network nel launcher.",
+        "Para jugar en l\xednea, elige Host o Join en Network en el launcher." } },
+    { "SID_OL_NO_FRIENDS", {
+        "Nobody else is linked yet. Friends appear here once they join you.",
+        "Personne d'autre n'est encore connect\xe9. Vos amis apparaissent ici d\xe8s qu'ils vous rejoignent.",
+        "Noch ist niemand verbunden. Freunde erscheinen hier, sobald sie beitreten.",
+        "Nessun altro \xe8 ancora collegato. Gli amici compaiono qui quando si uniscono a te.",
+        "A\xfan no hay nadie m\xe1s conectado. Tus amigos aparecen aqu\xed cuando se unen a ti." } },
+    { "SID_OFT_OPTIONS", {
+        "Adjust gameplay settings as well as view credits and the Midtown Madness Bonus Movie.",
+        "R\xe9glez les options de jeu, et regardez les cr\xe9" "dits et le film bonus de Midtown Madness.",
+        "Spieleinstellungen \xe4ndern sowie Credits und den Midtown Madness-Bonusfilm ansehen.",
+        "Regola le impostazioni di gioco e guarda i titoli di coda e il filmato bonus di Midtown Madness.",
+        "Ajusta las opciones de juego y mira los cr\xe9" "ditos y el v\xed" "deo extra de Midtown Madness." } }
+};
+
+/* "Select a gamertag, or press Y to create a new account." offers something that is
+ * not there: only the first part is kept, whose end is known in each language. */
 static void without_new_account(uint32_t output, uint32_t key)
 {
-    static const char *const parts[] = { ", or ", " ou ", " oder ", " o ", ". " };
-    int select = xbox_guest_cstring_equals(key, "SID_OL_SELECT_ACCOUNT");
+    static const char *const parts[] = { ", or ", " ou ", " oder ", " o " };
     uint32_t n = MEM32(output + 0x14), text = MEM32(output + 0x18) >= 8 ? MEM32(output + 4) : output + 4, at, i, k;
-    if (!select && !xbox_guest_cstring_equals(key, "SID_OL_ERROR_NO_ACCOUNT")) return;
+    if (!xbox_guest_cstring_equals(key, "SID_OL_SELECT_ACCOUNT")) return;
     for (at = 0; at + 1 < n; ++at)
-        for (i = select ? 0 : 4; i < (select ? 4u : 5u); ++i) {
+        for (i = 0; i < 4; ++i) {
             for (k = 0; parts[i][k] && at + k < n && MEM16(text + (at + k) * 2) == (uint8_t)parts[i][k]; ++k) {}
             if (parts[i][k]) continue;
             MEM16(text + at * 2) = '.';
@@ -83,6 +106,9 @@ void sub_0011C194(void)
             value = car_names[i].value;
             break;
         }
+    for (i = 0; !value && i < sizeof online_texts / sizeof online_texts[0]; ++i)
+        if (xbox_guest_cstring_equals(key, online_texts[i].key) && MEM32(0x3C5648u) < 5)
+            value = online_texts[i].value[MEM32(0x3C5648u)];
     if (!value) {
         sub_0011C194_original();
         without_new_account(output, key);
@@ -91,7 +117,7 @@ void sub_0011C194(void)
 
     {
         xbox_guest_state guest;
-        uint32_t text = entry_sp - 64u;
+        uint32_t text = entry_sp - 256u;
 
         xbox_guest_state_save(&guest);
         /* Reserve the text above the helper's argument/callee frames. */
