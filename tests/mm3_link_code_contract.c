@@ -1,7 +1,11 @@
 /* Friend codes reach a command line: only letters and digits may pass. */
 #undef NDEBUG
+#define _GNU_SOURCE
 #include <assert.h>
 #include "../src/mm3_link.c"
+#if !defined(_WIN32)
+int _putenv_s(const char *name, const char *value) { return setenv(name, value, 1); }
+#endif
 int main(void)
 {
     char c[65];

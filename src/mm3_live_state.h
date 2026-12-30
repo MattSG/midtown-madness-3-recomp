@@ -6,8 +6,9 @@
 
 #include <stdint.h>
 
-#define LIVE_ROOM 32            /* most players in a linked game (mm3_players.c) */
+#define LIVE_ROOM 64            /* most players in a linked game (mm3_players.c) */
 #define LIVE_PLAYERS (LIVE_ROOM - 1)    /* the others */
+#define LIVE_PENDING 31         /* invites, and answers, kept at once: all must fit LIVE_PACKET_MAX */
 #define LIVE_EXPIRE_MS 6000
 #define LIVE_PACKET_MAX 1400
 
@@ -38,8 +39,8 @@ typedef struct {
     uint32_t state;             /* presence bits */
     uint8_t playing[8];         /* the game they are in */
     LiveGame game;              /* the one they host */
-    LiveInvite invite[LIVE_PLAYERS];
-    LiveAnswer answer[LIVE_PLAYERS];
+    LiveInvite invite[LIVE_PENDING];
+    LiveAnswer answer[LIVE_PENDING];
     uint32_t seen;              /* ms; receiver only */
     int hidden;                 /* removed from our friends; receiver only */
 } LivePlayer;
@@ -65,5 +66,22 @@ void live_uninvite(LiveState *s, uint64_t to);               /* to 0: everyone *
 int live_answer(LiveState *s, uint64_t from, int accepted);
 /* Joinable games matching the filters (-1: any), into out; returns the count. */
 int live_search(const LiveState *s, int mode, int city, int car_class, int skill, const LiveGame *out[LIVE_PLAYERS]);
+
+/* A list of n players too long for the screen: which rows to show, at most max,
+ * in order, into show; returns how many. row: LIST_TEAM a team's own row, LIST_ME
+ * this player's. page < 0 (racing): the leaders and those around this player.
+ * Otherwise the page, wrapping, for a screen that shows everyone in turn. */
+#define LIST_TEAM 1
+#define LIST_ME   2
+int live_list(const uint8_t *row, int n, int max, int page, int *show);
+
+/* How far a press takes the number of players: by one up to 8, then by eights. */
+uint32_t live_players_step(uint32_t now, int less);
+
+/* The names over n cars, on a 640x480 screen: shows the nearest TAGS that are on it
+ * and not behind a nearer one's name or the player list. */
+#define TAGS 8
+typedef struct { float distance, x, y; int length, hide; } LiveTag;
+void live_tags(LiveTag *tag, int n);
 
 #endif

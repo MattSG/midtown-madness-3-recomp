@@ -621,14 +621,17 @@ HOOK(sub_0029649C)                      /* XOnlineFeedbackSend(user, xuid, type,
 
 /* ---- menu actions that leave the game ---------------------------------- */
 
-/* "Launch the dashboard" (New Account, network settings): this port's is the
- * launcher, where the name, the friend code and hosting are set. */
-HOOK(sub_00182CCB)
+/* No Xbox Live accounts are made here, so the sign-in screen does not offer it:
+ * Y and its "New Account" help show while the menu's varLoginState (+40) is 1,
+ * so it is not told. The texts lose that part in mm3_custom_car_names.c. */
+HOOK(sub_0010E52D)
 {
-    UNLESS_LINKED(sub_00182CCB)
-    if (mm3_relaunch()) ExitProcess(0);
-    RET(2, 0);
+    uint32_t screen = g_ecx, state = MEM32(screen + 0x40);
+    MEM32(screen + 0x40) = 0;
+    sub_0010E52D_original();
+    MEM32(screen + 0x40) = state;
 }
+HOOK(sub_00182CCB) { RET(2, 0); }       /* A, with no account: the dashboard, to make one */
 
 /* "Downloads" restarts into Microsoft's downloader, which has nothing to reach. */
 HOOK(sub_00229D00) { UNLESS_LINKED(sub_00229D00) RET(0, 0); }

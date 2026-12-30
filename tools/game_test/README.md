@@ -169,6 +169,23 @@ the rendered city. Failed calibration runs correctly reported timeouts or
 insufficient motion rather than passing; `wait_motion` was added to handle the
 variable initial countdown. The unrelated pre-existing game remained running.
 
+## Many players (`many_players.py`)
+
+A linked race with one real host, a few real joiners and stand-in players the host makes itself, so 64 players
+fit on one PC. It checks that every car exists and is where the host has it, and prints the speed (30 updates a
+second is full) and traffic.
+
+```sh
+python tools/game_test/many_players.py --exe build/RelWithDebInfo/mm3_recomp.exe --game-dir game_files --save-template TPL --standins 60 --joiners 3
+```
+
+Four real copies and 60 stand-ins ran at full speed with every car in place, and so did 12 real copies
+(`--standins 1 --joiners 11 --joiner-fps 10`). Voice needs people.
+
+`--mode checkpoint|gold|tag|hunter|stayaway` runs another mode; the ones with a time limit are cut to 25 s and end in
+captures of the results. `--port` lets several runs go at the same time. A console sends its own car only, so
+stand-ins drift apart between copies in a crowd (`standins_elsewhere`); only real players' cars count as errors.
+
 ## Winning missions (`mission_win.py`)
 
 `MM3_MISSION=<name> MM3_SAVE_TEMPLATE=<copied save> python tools/game_test/mission_win.py` boots with all mods

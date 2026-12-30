@@ -1,6 +1,7 @@
 /* The shared state behind mm3_live.c. The packet is written field by field,
  * little-endian, so builds for different systems agree. */
 #include <ctype.h>
+#include <math.h>
 #include <string.h>
 #include "mm3_live_state.h"
 
@@ -59,10 +60,10 @@ static void io_player(Io *io, LivePlayer *p)
         p->game.name[i] = (uint16_t)c;
     }
     /* Only what is in use: usually nothing, and everyone hears this once a second. */
-    for (i = 0; i < LIVE_PLAYERS; i++) invites += p->invite[i].to != 0, answers += p->answer[i].from != 0;
+    for (i = 0; i < LIVE_PENDING; i++) invites += p->invite[i].to != 0, answers += p->answer[i].from != 0;
     io_u32(io, &invites);
     io_u32(io, &answers);
-    if (invites > LIVE_PLAYERS || answers > LIVE_PLAYERS) io->bad = 1;
+    if (invites > LIVE_PENDING || answers > LIVE_PENDING) io->bad = 1;
     for (i = at = 0; !io->bad && at < invites; i++) {
         if (!io->reading && !p->invite[i].to) continue;
         at++;
@@ -169,14 +170,14 @@ void live_expire(LiveState *s, uint32_t now)
 
 static const LiveInvite *invite_to(const LivePlayer *p, uint64_t xuid)
 {
-    for (int i = 0; i < LIVE_PLAYERS; i++)
+    for (int i = 0; i < LIVE_PENDING; i++)
         if (p->invite[i].to == xuid) return &p->invite[i];
     return NULL;
 }
 
 static const LiveAnswer *answer_to(const LivePlayer *p, uint64_t from, uint32_t serial)
 {
-    for (int i = 0; i < LIVE_PLAYERS; i++)
+    for (int i = 0; i < LIVE_PENDING; i++)
         if (p->answer[i].from == from && p->answer[i].serial == serial) return &p->answer[i];
     return NULL;
 }
@@ -212,7 +213,7 @@ uint32_t live_friend(const LiveState *s, const LivePlayer *p, uint8_t game[8])
 
 void live_uninvite(LiveState *s, uint64_t to)
 {
-    for (int i = 0; i < LIVE_PLAYERS; i++)
+    for (int i = 0; i < LIVE_PENDING; i++)
         if (s->me.invite[i].to && (!to || s->me.invite[i].to == to)) {
             memset(&s->me.invite[i], 0, sizeof s->me.invite[i]);
             s->changes++;
@@ -221,15 +222,19 @@ void live_uninvite(LiveState *s, uint64_t to)
 
 void live_invite(LiveState *s, uint64_t to, const uint8_t game[8])
 {
+    int at = 0;
     live_uninvite(s, to);
-    for (int i = 0; i < LIVE_PLAYERS; i++)
+    for (int i = 0; i < LIVE_PENDING; i++) {        /* a free slot, or one of a player who left, or the oldest */
         if (!s->me.invite[i].to || !live_find(s, s->me.invite[i].to)) {
-            s->me.invite[i].to = to;
-            memcpy(s->me.invite[i].game, game, 8);
-            s->me.invite[i].serial = ++s->serial;
-            s->changes++;
-            return;
+            at = i;
+            break;
         }
+        if (s->me.invite[i].serial < s->me.invite[at].serial) at = i;
+    }
+    s->me.invite[at].to = to;
+    memcpy(s->me.invite[at].game, game, 8);
+    s->me.invite[at].serial = ++s->serial;
+    s->changes++;
 }
 
 int live_answer(LiveState *s, uint64_t from, int accepted)
@@ -238,11 +243,11 @@ int live_answer(LiveState *s, uint64_t from, int accepted)
     LiveInvite v;
     int i, at;
     if (!p || !live_invited(s, p, &v)) return 0;
-    for (i = 0; i < LIVE_PLAYERS; i++)
+    for (i = 0; i < LIVE_PENDING; i++)
         if (s->me.answer[i].from == from) break;
-    for (at = i; at == LIVE_PLAYERS && i > 0; i--)   /* a free slot, or one of a player who left */
+    for (at = i; at == LIVE_PENDING && i > 0; i--)   /* a free slot, or one of a player who left */
         if (!live_find(s, s->me.answer[i - 1].from)) at = i - 1;
-    if (at == LIVE_PLAYERS) at = 0;
+    if (at == LIVE_PENDING) at = 0;
     s->me.answer[at].from = from;
     s->me.answer[at].serial = v.serial;
     s->me.answer[at].accepted = accepted != 0;
@@ -262,4 +267,65 @@ int live_search(const LiveState *s, int mode, int city, int car_class, int skill
         out[n++] = g;
     }
     return n;
+}
+
+int live_list(const uint8_t *row, int n, int max, int page, int *show)
+{
+    uint8_t keep[256] = {0};
+    int i, me = -1, left = max, players = 0, seen = 0, out = 0;
+    if (n > 256) n = 256;
+    for (i = 0; i < n; i++) {
+        if (row[i] & LIST_ME) me = i;
+        if (!(row[i] & LIST_TEAM)) players++;
+        else if (n > max && left > 1) { keep[i] = 1; left--; }
+    }
+    if (n <= max) {
+        for (i = 0; i < n; i++) show[i] = i;
+        return n;
+    }
+    if (page >= 0) {
+        page %= (players + left - 1) / left;
+        for (i = 0; i < n; i++)
+            if (!(row[i] & LIST_TEAM) && seen++ / left == page) keep[i] = 1;
+    } else {
+        int each = left / 2 / (max - left > 1 ? max - left : 1), leaders = each;    /* half goes to the teams' first */
+        if (me >= 0) { keep[me] = 1; left--; }
+        for (i = 0; i < n && left; i++) {
+            if (row[i] & LIST_TEAM) leaders = each;
+            else if (!keep[i] && leaders > 0) { keep[i] = 1; leaders--; left--; }
+        }
+        for (i = 1; i < n && left; i++) {
+            if (me - i >= 0 && !keep[me - i]) { keep[me - i] = 1; left--; }
+            if (left && me + i < n && !keep[me + i]) { keep[me + i] = 1; left--; }
+        }
+    }
+    for (i = 0; i < n; i++) if (keep[i]) show[out++] = i;
+    return out;
+}
+
+uint32_t live_players_step(uint32_t now, int less)
+{
+    if (now < 8 || (now == 8 && less)) return 1;
+    return less ? (now - 1) % 8 + 1 : 8 - now % 8;
+}
+
+void live_tags(LiveTag *tag, int n)
+{
+    int shown = 0;
+    for (int i = 0; i < n; i++) tag[i].hide = -1;
+    /* Nearest first. 140 is as far as the game itself shows a name. */
+    for (int left = n; left > 0; left--) {
+        LiveTag *a = NULL;
+        for (int i = 0; i < n; i++)
+            if (tag[i].hide < 0 && (!a || tag[i].distance < a->distance)) a = &tag[i];
+        /* Letters are 10 wide, 7 in 16:9; the list ends at 185, 140 in 16:9. */
+        a->hide = shown >= TAGS || a->distance > 140.0f || a->x < 0.0f || a->x > 640.0f ||
+                  (a->x - 5.0f * (float)a->length < 150.0f && a->y < 300.0f);
+        for (int k = 0; k < n && !a->hide; k++) {
+            const LiveTag *b = &tag[k];
+            a->hide = b != a && !b->hide && fabsf(a->x - b->x) < 5.0f * (float)(a->length + b->length) &&
+                      fabsf(a->y - b->y) < 14.0f;
+        }
+        shown += !a->hide;
+    }
 }

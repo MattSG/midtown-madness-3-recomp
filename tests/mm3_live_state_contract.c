@@ -111,15 +111,72 @@ int main(void)
     live_expire(&b, LIVE_EXPIRE_MS);
     assert(!live_find(&b, 8 + LIVE_PLAYERS));
 
-    /* Everyone invited and answered still fits a packet. */
+    /* Everyone invited: the packet still fits, the oldest invites give way. */
     {
         LiveState full = {{0}}, seen = {{0}};
         full.me = a.me;
         for (i = 0; i < LIVE_PLAYERS; i++) { full.other[i].xuid = 100 + i; live_invite(&full, 100 + i, id); }
         n = live_pack(&full.me, wire);
         assert(n && n <= LIVE_PACKET_MAX && live_receive(&seen, wire, n, 1));
+        for (i = 0; i < LIVE_PENDING; i++) { full.me.answer[i].from = 100 + i; }
+        assert(live_pack(&full.me, wire));
         seen.me.xuid = 99 + LIVE_PLAYERS;
         assert(live_friend(&seen, &seen.other[0], game) & LIVE_RECEIVED_INVITE);
+    }
+
+    /* A long player list: leaders and neighbours in a race, every player in turn after it. */
+    {
+        uint8_t row[66] = {0}, met[66] = {0};
+        int show[66], k, page;
+        assert(live_list(row, 14, 14, -1, show) == 14 && show[13] == 13);
+        for (int me = 0; me < 64; me++) {
+            memset(row, 0, sizeof row);
+            row[me] = LIST_ME;
+            assert(live_list(row, 64, 14, -1, show) == 14 && show[0] == 0);
+            for (k = 0; k < 14 && show[k] != me; k++) {}
+            assert(k < 14);
+            for (k = 1; k < 14; k++) assert(show[k] > show[k - 1]);
+        }
+        memset(row, 0, sizeof row);
+        row[0] = row[33] = LIST_TEAM;
+        row[5] = LIST_ME;                   /* the other team's first are there too */
+        assert(live_list(row, 66, 14, -1, show) == 14);
+        for (k = 0; k < 14 && show[k] != 33; k++) {}
+        assert(k < 13 && show[k + 1] == 34);
+        for (page = 0; page < 8; page++) {
+            int count = live_list(row, 66, 10, page, show);
+            assert(count == 10 && show[0] == 0);
+            for (k = 0; k < count; k++) met[show[k]] = 1;
+        }
+        for (k = 0; k < 66; k++) assert(met[k]);
+        assert(live_list(row, 66, 10, 8, show) == 10 && show[1] == 1);
+    }
+
+    {   /* The nearest name wins, a far one beside it stays, one over the player list goes. */
+        LiveTag tag[] = { {40, 400, 200, 7, 0}, {10, 420, 205, 7, 0}, {50, 560, 200, 7, 0}, {5, 60, 200, 7, 0},
+                          {10, 425, 230, 7, 0}, {10, 420, 205, 7, 0} };
+        live_tags(tag, 6);
+        assert(tag[0].hide && !tag[1].hide && !tag[2].hide && tag[3].hide && !tag[4].hide && tag[5].hide);
+    }
+    {   /* Only the nearest few, though there is room for all. */
+        LiveTag tag[20];
+        for (int i = 0; i < 20; i++) tag[i] = (LiveTag){(float)(100 - i), 400, 20.0f * (float)i, 7, 0};
+        live_tags(tag, 20);
+        for (int i = 0; i < 20; i++) assert(tag[i].hide == (i < 20 - TAGS));
+        tag[19].x = 700;                        /* off screen: the next one gets its place */
+        tag[0].distance = 141; tag[0].x = 200;
+        live_tags(tag, 20);
+        for (int i = 0; i < 20; i++) assert(tag[i].hide == (i < 19 - TAGS || i == 19));
+    }
+
+    {   /* 8 to 64 and back, past a number saved by an older build. */
+        uint32_t n = 7;
+        int presses = 0;
+        for (; n < 64; presses++) n += live_players_step(n, 0);
+        assert(n == 64 && presses == 8);
+        for (; n > 7; presses--) n -= live_players_step(n, 1);
+        assert(n == 7 && !presses);
+        assert(live_players_step(10, 0) == 6 && live_players_step(10, 1) == 2);
     }
 
     /* Signing out is leaving. */

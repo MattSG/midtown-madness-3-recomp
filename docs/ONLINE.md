@@ -1,8 +1,8 @@
 # Playing online
 
 Highly experimental. The game's own **Xbox Live** and **System Link** menus work
-between linked players over the internet. A race takes up to 32
-players in the menu; more than 10 in one race is untested.
+between linked players over the internet. Up to 64 can
+race together (see [Many players](#many-players)).
 
 ## Play with friends (no port forwarding)
 
@@ -17,8 +17,9 @@ In the Xbox Live menu:
 - **Host Game** creates a race. **Quick Match** and **OptiMatch** find the races of
   the players linked by the code, not of strangers.
 - **Friends** lists everyone linked by the code. From a lobby, press Y to invite.
-- **New Account** closes the game and opens the launcher, where your name is set.
-- Leaderboards and downloads do nothing: Microsoft's servers for them are gone.
+- Downloads, Recent Players, Send Feedback and the voice settings are left out: their
+  servers are gone, and there is no voice chat. What is left for a friend in the lobby
+  or pause menu is the host's Kick.
 
 System Link in the same menu works too, with the same names but
 no invites. Everyone in a race
@@ -36,6 +37,28 @@ through a public relay, which adds some delay. Traffic is encrypted end to end.
 The builder does not include `mm3_link` yet. For now, [build from source](../CONTRIBUTING.md#building-from-source)
 with Rust installed, and run `cargo build --release` in `link/` before building the game.
 It has been tested with two copies of the game on one PC, not yet between two homes.
+
+## Many players
+
+The host picks the number in Host Setup > **PLAYERS**, 8 unless raised, or
+later in the lobby (A on your own name). Past 8 it goes by eights, up to 64. Every car's
+position reaches every player through the host's PC, so what counts is the host's upload:
+
+| Players | Host's upload |
+|---|---|
+| 8 | 1 Mbit/s |
+| 16 | 4 Mbit/s |
+| 32 | 15 Mbit/s |
+| 64 | 63 Mbit/s |
+
+Allow a third more for the link's own overhead. Tested with 64 cars at full speed, four of
+them real copies of the game on one PC and the rest stand-ins; not yet with that many people.
+All six game modes ran with 62.
+
+The player list in a race stops above the map: your own row, the first of each team and the rows
+around yours. The results show everyone in turn, a new page every 4 seconds. The lobby scrolls.
+With more than 8 players, only the 8 nearest cars in view have a name over them, and a name
+behind a nearer one is hidden. Whoever holds the rabbit always has one.
 
 ## By address instead
 

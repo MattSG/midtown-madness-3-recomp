@@ -56,6 +56,8 @@ function(mm3_prepare_generated_sources out RECOMP_GEN_DIR)
     list(APPEND MM3_DEFINITION_ONLY_FUNCTIONS sub_0016AEDB sub_000E1F49 sub_001D137B)
     # Preserve same-chunk near-camera calls to the chase-distance adjustment.
     list(APPEND MM3_DEFINITION_ONLY_FUNCTIONS sub_001EEC53)
+    # Widescreen: the race's menus, for whether players are being waited for.
+    list(APPEND MM3_DEFINITION_ONLY_FUNCTIONS sub_001272F4)
     # Cache map texture ownership at native load/reconfiguration/destruction boundaries.
     list(APPEND MM3_DEFINITION_ONLY_FUNCTIONS sub_0011C742 sub_0011CAAC sub_0007CEC3)
     # Preserve same-chunk locale calls to the custom vehicle-name extension.
@@ -76,8 +78,9 @@ function(mm3_prepare_generated_sources out RECOMP_GEN_DIR)
         sub_0016FC89 sub_001EA16C   # hold the race: engine timer counter, race camera matrix
         sub_000CF2DA                # car lamps: one lamp node of a car
         sub_00019ED1)               # full-detail cars: the string insert that adds "_lod1"
-    # Playing sounds (src/mm3_sound_list.c): destructor, removal through the handle, the frame's walk.
-    list(APPEND MM3_DEFINITION_ONLY_FUNCTIONS sub_000CC242 sub_000CE547 sub_000CE60F)
+    # Playing sounds (src/mm3_sound_list.c): destructor, removal through the handle, the frame's walk;
+    # the last free buffer for a sound in the world.
+    list(APPEND MM3_DEFINITION_ONLY_FUNCTIONS sub_000CC242 sub_000CE547 sub_000CE60F sub_00079626)
     # Street props (src/mm3_prop_budget.c): model queue allocator, the city renderer's draw.
     list(APPEND MM3_DEFINITION_ONLY_FUNCTIONS sub_00168BDD sub_0016A476)
     # Opponents never finish: race start, the script run that checkpoint reports end in.
@@ -96,8 +99,23 @@ function(mm3_prepare_generated_sources out RECOMP_GEN_DIR)
         sub_00296382 sub_0029638D sub_00296398 sub_002963A3 sub_002963AE sub_002963B9 sub_002963DB
         sub_002963FC sub_0029641D sub_00296428 sub_00296433 sub_0029643E sub_0029644D sub_00296458
         sub_0029647A sub_0029649C sub_002967CF sub_002968BA sub_00182CCB sub_00229D00
-        sub_0010B30F                # the PLAYERS option of a linked game
-        sub_001216FC sub_00124270 sub_001217A5)  # its System Link names
+        sub_0010E52D                # the sign-in screen, without New Account
+        sub_001C37E4                # menu files, without the entries that do nothing
+        sub_001C38DA
+        sub_0023DEB7                # A on a player's row
+        sub_0010B20D                # the PLAYERS options of a linked game
+        sub_0010AAFE                # likewise, a press on one
+        sub_001216FC sub_00124270 sub_001217A5   # its System Link names
+        sub_001F734A sub_001F735E   # numbers a joiner is told
+        sub_00088ADE                # says what stopped a race script
+        sub_00241E8F                # the players after a race, when too many to fit
+        sub_0020894C                # a race's black screen waits for its city
+        sub_001093BB                # the names over cars, likewise
+        sub_002414D8                # a player's colour
+        sub_002B2320                # how many consoles the network library can reach
+        sub_00184593                # a race starts: cars for a test's stand-ins
+        sub_00200ACC                # shows a player a message: not a stand-in
+        sub_00202777)               # its player numbers; stand-ins of a test (MM3_TEST_PLAYERS)
     if(MM3_UNLOCK_ALL_CARS)
         list(APPEND MM3_DEFINITION_ONLY_FUNCTIONS sub_001DEA30)
     endif()
@@ -116,6 +134,12 @@ function(mm3_prepare_generated_sources out RECOMP_GEN_DIR)
     include("${CMAKE_CURRENT_SOURCE_DIR}/scripts/mm3_race_guidance_seam.cmake")
     include("${CMAKE_CURRENT_SOURCE_DIR}/scripts/mm3_tree_contact_seam.cmake")
     list(APPEND MM3_SEAM_FUNCTIONS sub_0015BF5A sub_0015D2DD)
+    include("${CMAKE_CURRENT_SOURCE_DIR}/scripts/mm3_player_bits_seam.cmake")
+    list(APPEND MM3_SEAM_FUNCTIONS ${MM3_PLAYER_BITS_FUNCTIONS})
+    include("${CMAKE_CURRENT_SOURCE_DIR}/scripts/mm3_contact_pairs_seam.cmake")
+    list(APPEND MM3_SEAM_FUNCTIONS sub_0012AC20)
+    include("${CMAKE_CURRENT_SOURCE_DIR}/scripts/mm3_early_car_seam.cmake")
+    list(APPEND MM3_SEAM_FUNCTIONS sub_0018036E)
     include("${CMAKE_CURRENT_SOURCE_DIR}/scripts/mm3_city_blocks_seam.cmake")
     list(APPEND MM3_SEAM_FUNCTIONS sub_0016F53C sub_0022D805)
     include("${CMAKE_CURRENT_SOURCE_DIR}/scripts/mm3_split_screen_seam.cmake")
@@ -253,6 +277,17 @@ function(mm3_prepare_generated_sources out RECOMP_GEN_DIR)
         if(owner_sub_00195F91 STREQUAL distance_input)
             mm3_add_voice_seats(distance_content)
         endif()
+        if(owner_sub_0012AC20 STREQUAL distance_input)
+            mm3_add_contact_pair_limit(distance_content)
+        endif()
+        if(owner_sub_0018036E STREQUAL distance_input)
+            mm3_add_early_car(distance_content)
+        endif()
+        foreach(bits_owner IN LISTS MM3_PLAYER_BITS_FUNCTIONS)
+            if(owner_${bits_owner} STREQUAL distance_input)
+                mm3_add_player_bits(distance_content ${bits_owner})
+            endif()
+        endforeach()
         foreach(tree_owner sub_0015BF5A sub_0015D2DD)
             if(owner_${tree_owner} STREQUAL distance_input)
                 mm3_add_tree_render(distance_content ${tree_owner})
