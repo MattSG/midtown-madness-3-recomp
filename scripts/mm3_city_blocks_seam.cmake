@@ -88,7 +88,7 @@ function(mm3_add_city_blocks source_variable)
     mm3_city_edit(c 00163607 "ebx = edi + 0x1F34;" "ebx = edi + 0x21E4;")
     # The lit facade table also fills in dense areas. Move the entire array
     # behind the block tables and keep its construction, appends, draw and
-    # destruction on the same layout. Capacity matches the 5x vertex budgets.
+    # destruction on the same layout. The vertex streams have their own limits.
     mm3_city_edit(c 00162E6D "_fb = (uint32_t)(0x40) &" "_fb = (uint32_t)(MM3_WALL_LIGHT_BATCHES) &")
     mm3_city_edit(c 00162E7E "eax = eax + ecx + 0x4C;
     MEM32(eax + 0x6C)" "eax = eax + ecx + MM3_WALL_LIGHT_BASE;

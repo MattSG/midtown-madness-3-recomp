@@ -179,16 +179,16 @@ void sub_001630A7(void)
     uint32_t self;
     sub_001630A7_original();
     /* The constructor sets the pool capacities sub_001633B7 later sizes its
-     * vertex buffers from: 0x3000 and 0x800 facade vertices, 0x200 and
-     * 0x600 in two side pools. Twice the zone distances cover four times the
-     * buildings; 5x keeps the large pool's vertex numbers under 0x10000.
-     * About 3.7 MB more guest memory. */
+     * vertex buffers from. Twice the zone distances cover four times the
+     * buildings, so leave extra room for dense views and night lighting.
+     * Keep the opaque stream within the native 16-bit index range and all
+     * streams aligned to quads. Original-distance mode keeps retail sizes. */
     if (facade_scale() > 1.0f) {
         self = g_eax;
-        MEM32(self + 0x1ED0) *= 5;
-        MEM32(self + 0x1F2C) *= 5;
-        MEM32(self + 0x1F88) *= 5;
-        MEM32(self + 0x48) *= 5;
+        MEM32(self + 0x1ED0) = 0xFFFC; /* opaque façade vertices */
+        MEM32(self + 0x1F2C) = 0x3000; /* blended façade vertices */
+        MEM32(self + 0x1F88) = 0x1000; /* far-wall vertices */
+        MEM32(self + 0x48) = 0x3000;   /* lit-wall vertices */
     }
 }
 
