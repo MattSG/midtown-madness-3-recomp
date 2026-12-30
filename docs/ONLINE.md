@@ -40,7 +40,8 @@ It has been tested with two copies of the game on one PC, not yet between two ho
 
 ## Many players
 
-The host picks the number in Host Setup > **PLAYERS**, 8 unless raised. Every car's
+The host picks the number in Host Setup > **PLAYERS**, 8 unless raised, or
+later in the lobby (A on your own name). Past 8 it goes by eights, up to 64. Every car's
 position reaches every player through the host's PC, so what counts is the host's upload:
 
 | Players | Host's upload |

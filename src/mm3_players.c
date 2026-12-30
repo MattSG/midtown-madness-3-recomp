@@ -25,7 +25,8 @@
 
 extern void sub_00170EE2(void);         /* malloc: eax bytes -> eax */
 extern void sub_00170ED1(void);         /* free(pointer), cdecl */
-extern void sub_0010B30F_original(void);
+extern void sub_0010B20D_original(void);
+extern void sub_0010AAFE_original(void);
 extern void sub_001216FC_original(void);
 extern void sub_00124270_original(void);
 extern void sub_001217A5_original(void);
@@ -68,24 +69,42 @@ static int standins_wanted(void)
     return n;
 }
 
-static void raise_players_option(uint32_t button)
+/* Lets a PLAYERS option of a linked game go past eight. Where its number is, or 0
+ * if the button is another one. */
+static uint32_t raise_players_option(uint32_t button)
 {
     uint32_t profile, variable, most;
-    if (!xbox_GuestMapped(0x3C5CB4u, 4) || !(profile = MEM32(0x3C5CB4u))) return;
+    if (!xbox_GuestMapped(0x3C5CB4u, 4) || !(profile = MEM32(0x3C5CB4u))) return 0;
     variable = menu_number(MEM32(button + 0x64), 0x372278u);
     most = menu_number(MEM32(button + 0x70), 0x372308u);
-    if (!most || MEM32(most) != 8 || variable != profile + 0x18 + 0x154) return;    /* the profile's PLAYERS */
-    if (mm3_live_linked()) MEM32(most) = LIVE_ROOM;
-    if (mm3_live_linked() && standins_wanted()) MEM32(variable) = LIVE_ROOM;
-    if (!mm3_live_linked() && MEM32(variable) > 8) MEM32(variable) = 8;      /* saved by a linked game */
+    if (!most || variable != profile + 0x18 + 0x154) return 0;               /* the profile's PLAYERS */
+    if (MEM32(most) == 8) {
+        if (mm3_live_linked()) MEM32(most) = LIVE_ROOM;
+        if (mm3_live_linked() && standins_wanted()) MEM32(variable) = LIVE_ROOM;
+        if (!mm3_live_linked() && MEM32(variable) > 8) MEM32(variable) = 8;  /* saved by a linked game */
+    }
+    return variable;
 }
 
-/* An option button draws itself: +64 variable, +70 most. Loading is
- * too early, those are other nodes filled in later. */
-void sub_0010B30F(void)
+/* Every frame of an option button, in the host's setup and in the lobby: +64
+ * variable, +68 step, +70 most. Loading is too early, those are other nodes
+ * filled in later. */
+void sub_0010B20D(void)
 {
     raise_players_option(g_ecx);
-    sub_0010B30F_original();
+    sub_0010B20D_original();
+}
+
+/* A press on one, [ESP+8] is 1 for less. Past eight it goes by eights. */
+void sub_0010AAFE(void)
+{
+    uint32_t variable = raise_players_option(g_ecx), step = 0, was = 0;
+    if (variable && (step = menu_number(MEM32(g_ecx + 0x68), 0x372308u))) {
+        was = MEM32(step);
+        MEM32(step) = live_players_step(MEM32(variable), MEM8(g_esp + 8));
+    }
+    sub_0010AAFE_original();
+    if (step) MEM32(step) = was;
 }
 
 /* Added to logic_multi_general.lua (Lua 4). Everyone past the eighth starts in

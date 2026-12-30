@@ -103,7 +103,8 @@ function(mm3_prepare_generated_sources out RECOMP_GEN_DIR)
         sub_001C37E4                # menu files, without the entries that do nothing
         sub_001C38DA
         sub_0023DEB7                # A on a player's row
-        sub_0010B30F                # the PLAYERS option of a linked game
+        sub_0010B20D                # the PLAYERS options of a linked game
+        sub_0010AAFE                # likewise, a press on one
         sub_001216FC sub_00124270 sub_001217A5   # its System Link names
         sub_001F734A sub_001F735E   # numbers a joiner is told
         sub_00088ADE                # says what stopped a race script

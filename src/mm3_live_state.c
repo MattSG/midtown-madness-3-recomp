@@ -303,6 +303,12 @@ int live_list(const uint8_t *row, int n, int max, int page, int *show)
     return out;
 }
 
+uint32_t live_players_step(uint32_t now, int less)
+{
+    if (now < 8 || (now == 8 && less)) return 1;
+    return less ? (now - 1) % 8 + 1 : 8 - now % 8;
+}
+
 void live_tags(LiveTag *tag, int n)
 {
     int shown = 0;

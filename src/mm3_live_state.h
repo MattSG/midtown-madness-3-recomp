@@ -75,6 +75,9 @@ int live_search(const LiveState *s, int mode, int city, int car_class, int skill
 #define LIST_ME   2
 int live_list(const uint8_t *row, int n, int max, int page, int *show);
 
+/* How far a press takes the number of players: by one up to 8, then by eights. */
+uint32_t live_players_step(uint32_t now, int less);
+
 /* The names over n cars, on a 640x480 screen: shows the nearest TAGS that are on it
  * and not behind a nearer one's name or the player list. */
 #define TAGS 8

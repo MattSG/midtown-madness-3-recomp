@@ -169,6 +169,16 @@ int main(void)
         for (int i = 0; i < 20; i++) assert(tag[i].hide == (i < 19 - TAGS || i == 19));
     }
 
+    {   /* 8 to 64 and back, past a number saved by an older build. */
+        uint32_t n = 7;
+        int presses = 0;
+        for (; n < 64; presses++) n += live_players_step(n, 0);
+        assert(n == 64 && presses == 8);
+        for (; n > 7; presses--) n -= live_players_step(n, 1);
+        assert(n == 7 && !presses);
+        assert(live_players_step(10, 0) == 6 && live_players_step(10, 1) == 2);
+    }
+
     /* Signing out is leaving. */
     tell(&a, &b, 9000);
     a.me.state = 0;
