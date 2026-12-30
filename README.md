@@ -125,6 +125,12 @@ To uninstall, delete the install folder. Saves stay in `%LOCALAPPDATA%\xboxrecom
 Fixes, testing and documentation are welcome, especially from Linux players.
 [CONTRIBUTING.md](CONTRIBUTING.md) covers building from source, tests and pull requests.
 
+## Code signing policy
+
+Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by
+[SignPath Foundation](https://signpath.org). Approval is pending, so current releases are
+unsigned. See the full [code signing policy](docs/CODE_SIGNING.md) for roles and privacy.
+
 ## Legal
 
 Unofficial and unaffiliated with Microsoft, Xbox or DICE. Midtown Madness 3 belongs
