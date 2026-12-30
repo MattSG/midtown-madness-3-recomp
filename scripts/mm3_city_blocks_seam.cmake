@@ -47,10 +47,16 @@ function(mm3_add_city_blocks source_variable)
         mm3_city_edit(c ${label} "_fb = (uint32_t)(1) & 0xFFFFFFFFu;"
             "{ extern int mm3_city_reach; _fb = (uint32_t)mm3_city_reach; }")
     endforeach()
+    # The native scan reuses the incoming camera-array stack slot for a loop
+    # bound. Save it at entry and keep the native camera index and array stride.
+    mm3_city_edit(c 0016D036 "loc_0016D036: ;" "loc_0016D036: ;
+    const uint32_t camera_positions = MEM32(esp + 4);")
     mm3_city_edit(c 0016D136 "loc_0016D136: ;" "loc_0016D136: ;
-    { extern uint32_t mm3_city_nearest(uint32_t, uint32_t, uint32_t);
-      uint32_t block = mm3_city_nearest(esi, MEM32(ebp + MEM32(esi + 0x15228) * 4 + -24),
-                                        MEM32(ebp + MEM32(esi + 0x15228) * 4 + -16));
+    { extern uint32_t mm3_city_nearest(uint32_t, uint32_t, uint32_t, uint32_t);
+      uint32_t view = MEM32(esi + 0x15228);
+      uint32_t position = view < MEM32(ebp + 0xC) ? camera_positions + 12 * view : 0;
+      uint32_t block = mm3_city_nearest(esi, MEM32(ebp + view * 4 + -24),
+                                        MEM32(ebp + view * 4 + -16), position);
       ecx = block & 0xFFFFu; ebx = block >> 16; }")
     mm3_city_edit(c 0016F59F "eax = eax + eax * 8;"
         "{ extern uint32_t mm3_city_blocks(uint32_t); eax = mm3_city_blocks(eax); }")
@@ -64,8 +70,8 @@ function(mm3_add_city_blocks source_variable)
         mm3_city_edit(c ${label} "0x1522C" "0x153D4")
     endforeach()
     # The wall queue: its size, a new block, then who adds to the last block, then drawing.
-    mm3_city_edit(c 0016F613 "PUSH32(esp, 0x1F98);" "PUSH32(esp, 0x22A8);")
-    mm3_city_edit(c 00162DE7 "_fb = (uint32_t)(9) &" "_fb = (uint32_t)(25) &")
+    mm3_city_edit(c 0016F613 "PUSH32(esp, 0x1F98);" "PUSH32(esp, MM3_WALL_QUEUE_BYTES);")
+    mm3_city_edit(c 00162DE7 "_fb = (uint32_t)(9) &" "_fb = (uint32_t)(MM3_WALL_BLOCKS) &")
     mm3_city_edit(c 00162DF9 "ecx * 4 + 0x1E50" "ecx * 4 + 0x1F98")
     mm3_city_edit(c 00162E0E "esi = ecx + esi * 8 + 0x1E78;" "esi = ecx * 3 + esi * 8 + 0x2000;")
     mm3_city_edit(c 00162E0E "esi = ecx + esi * 8;" "esi = ecx * 3 + esi * 8 + (0x2000 - 0x1E78);")
@@ -80,7 +86,25 @@ function(mm3_add_city_blocks source_variable)
     mm3_city_edit(c 0016352B "ebx = ecx + -80;" "ebx = edi + (ecx - edi - 0x1ECC) * 3 + 0x2004;")
     mm3_city_edit(c 00163607 "eax = edi + 0x1E50;" "eax = edi + 0x1F98;")
     mm3_city_edit(c 00163607 "ebx = edi + 0x1F34;" "ebx = edi + 0x21E4;")
-    set(${source_variable} "${c}" PARENT_SCOPE)
+    # The lit facade table also fills in dense areas. Move the entire array
+    # behind the block tables and keep its construction, appends, draw and
+    # destruction on the same layout. Capacity matches the 5x vertex budgets.
+    mm3_city_edit(c 00162E6D "_fb = (uint32_t)(0x40) &" "_fb = (uint32_t)(MM3_WALL_LIGHT_BATCHES) &")
+    mm3_city_edit(c 00162E7E "eax = eax + ecx + 0x4C;
+    MEM32(eax + 0x6C)" "eax = eax + ecx + MM3_WALL_LIGHT_BASE;
+    MEM32(eax + 0x6C)")
+    mm3_city_edit(c 00162E7E "eax = eax + ecx + 0x4C;
+    MEM32(ecx + 0x1E4C)" "eax = eax + ecx + MM3_WALL_LIGHT_BASE;
+    MEM32(ecx + 0x1E4C)")
+    mm3_city_edit(c 00162ECD "ecx = esi + ecx + 0x40;" "ecx = esi + ecx + MM3_WALL_LIGHT_BASE - 0xC;")
+    mm3_city_edit(c 001630A7 "PUSH32(esp, 0x40);" "PUSH32(esp, MM3_WALL_LIGHT_BATCHES);")
+    mm3_city_edit(c 001630A7 "eax = esi + 0x4C;" "eax = esi + MM3_WALL_LIGHT_BASE;")
+    mm3_city_edit(c 0016371C "ebx = edi + 0xB8;" "ebx = edi + MM3_WALL_LIGHT_BASE + 0x6C;")
+    mm3_city_edit(c 001638F6 "PUSH32(esp, 0x40);" "PUSH32(esp, MM3_WALL_LIGHT_BATCHES);")
+    mm3_city_edit(c 001638F6 "(uint32_t)(0x4C)" "(uint32_t)(MM3_WALL_LIGHT_BASE)")
+    mm3_city_edit(c 001638F6 "ebx = ebx + 0x4C;" "ebx = ebx + MM3_WALL_LIGHT_BASE;")
+    set(${source_variable} "#include \"mm3_wall_queue.h\"
+${c}" PARENT_SCOPE)
 endfunction()
 
 function(mm3_add_city_size source_variable)

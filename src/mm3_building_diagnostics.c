@@ -7,6 +7,7 @@
 #include <string.h>
 #include "mm3_recomp_types.h"
 #include "mm3_building_diagnostics.h"
+#include "mm3_wall_queue.h"
 
 extern void sub_00168A77_original(void);
 extern void sub_001C7B15_original(void);
@@ -501,7 +502,12 @@ void sub_00162F75(void)
     uint32_t caller, queue_address, quads;
     unsigned char stream_flag;
     int stream = -1;
-    if (!frame) { sub_00162F75_original(); return; }
+    unsigned wall_stream = MEM8(g_esp + 4u) ? 0u : 1u;
+    if (!frame) {
+        sub_00162F75_original();
+        if (!g_eax) mm3_wall_refused(wall_stream);
+        return;
+    }
     caller = read_word(g_esp);
     queue_address = g_eax;
     quads = g_edx;
@@ -512,6 +518,7 @@ void sub_00162F75(void)
         } else ++frame->alloc_unknown_stream;
     }
     sub_00162F75_original();
+    if (!g_eax) mm3_wall_refused(wall_stream);
     if (caller != 0x00168070u && caller != 0x00166441u) return;
     frame->alloc_caller = caller;
     frame->alloc_queue = queue_address;

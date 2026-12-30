@@ -165,6 +165,7 @@ add_executable(${PROJECT_NAME}
     src/mm3_tick_clock.c
     src/mm3_sound_list.c
     src/mm3_prop_budget.c
+    src/mm3_wall_queue.c
     src/feature_switch.c
     src/env_range.c
     src/string_ci.c

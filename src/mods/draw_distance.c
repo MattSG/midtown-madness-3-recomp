@@ -132,16 +132,29 @@ uint32_t mm3_city_pages(uint32_t city)
     return most;
 }
 
-/* The missing block nearest to the camera's block (x, z), as z << 16 | x. The caller knows there is one. */
-uint32_t mm3_city_nearest(uint32_t city, uint32_t x, uint32_t z)
+/* Load the closest missing tile by distance to its ground footprint. A camera
+ * approaching an edge needs that tile before an equally close tile behind it.
+ * The original round-robin still picks which camera gets this load. */
+uint32_t mm3_city_nearest(uint32_t city, uint32_t x, uint32_t z, uint32_t position)
 {
-    int nx = (int)MEM32(city + 0x15010), nz = (int)MEM32(city + 0x15014), best = 0x7FFFFFFF, i, j;
+    int nx = (int)MEM32(city + 0x15010), nz = (int)MEM32(city + 0x15014);
     uint32_t grid = MEM32(city + 0x15304), found = z << 16 | x;
+    float x0 = MEMF(city + 0x15034), z0 = MEMF(city + 0x1503C);
+    float size = MEMF(city + 0x1505C);
+    float px = position ? (MEMF(position) - x0) / size : x + 0.5f;
+    float pz = position ? (MEMF(position + 8) - z0) / size : z + 0.5f;
+    float best = INFINITY;
+    int i, j;
     for (j = -mm3_city_reach; j <= mm3_city_reach; ++j)
         for (i = -mm3_city_reach; i <= mm3_city_reach; ++i) {
-            int bx = (int)x + i, bz = (int)z + j, d = i * i + j * j;
-            if (bx < 0 || bz < 0 || bx >= nx || bz >= nz || d >= best || MEM32(grid + 4 * (bz * nx + bx))) continue;
-            best = d;
+            int bx = (int)x + i, bz = (int)z + j;
+            float dx, dz, distance;
+            if (bx < 0 || bz < 0 || bx >= nx || bz >= nz || MEM32(grid + 4 * (bz * nx + bx))) continue;
+            dx = fmaxf(fabsf(px - (bx + 0.5f)) - 0.5f, 0.0f);
+            dz = fmaxf(fabsf(pz - (bz + 0.5f)) - 0.5f, 0.0f);
+            distance = dx * dx + dz * dz;
+            if (distance >= best) continue;
+            best = distance;
             found = (uint32_t)bz << 16 | (uint32_t)bx;
         }
     return found;
