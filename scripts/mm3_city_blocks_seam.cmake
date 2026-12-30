@@ -3,6 +3,11 @@
 # 760 m, so blocks appeared in plain sight as they loaded. These edits turn the fixed one block each way
 # into mm3_city_reach (src/mods/draw_distance.c), give the city object room for 25 visibility records
 # in place of 9, and load the nearest missing block first.
+#
+# The queue of building walls keeps a block's owner and its share of the three vertex pools, for 9
+# blocks: with a tenth in view that one's walls were missing until the camera turned. Its tables for 25
+# go behind the 0x1F98-byte object: owners at 0x1F98, then first vertex and count for the two streams
+# (0x2000, 0x2114: three times the 0x5C bytes the streams are apart) and the far walls (0x21E0).
 
 # Replace old, which must stand exactly once between the label and the next one.
 function(mm3_city_edit source_variable label old new)
@@ -58,6 +63,23 @@ function(mm3_add_city_blocks source_variable)
     foreach(label 0016F919 0016FA3E 0016FAD3)
         mm3_city_edit(c ${label} "0x1522C" "0x153D4")
     endforeach()
+    # The wall queue: its size, a new block, then who adds to the last block, then drawing.
+    mm3_city_edit(c 0016F613 "PUSH32(esp, 0x1F98);" "PUSH32(esp, 0x22A8);")
+    mm3_city_edit(c 00162DE7 "_fb = (uint32_t)(9) &" "_fb = (uint32_t)(25) &")
+    mm3_city_edit(c 00162DF9 "ecx * 4 + 0x1E50" "ecx * 4 + 0x1F98")
+    mm3_city_edit(c 00162E0E "esi = ecx + esi * 8 + 0x1E78;" "esi = ecx * 3 + esi * 8 + 0x2000;")
+    mm3_city_edit(c 00162E0E "esi = ecx + esi * 8;" "esi = ecx * 3 + esi * 8 + (0x2000 - 0x1E78);")
+    mm3_city_edit(c 00162E3F "MEM32(eax + ecx * 8 + 0x1F30) = edx;" "MEM32(eax + ecx * 8 + 0x21E0) = edx;")
+    mm3_city_edit(c 00162E3F "MEM32(eax + ecx * 8 + 0x1F34) = MEM32(eax + ecx * 8 + 0x1F34) & 0;"
+        "MEM32(eax + ecx * 8 + 0x21E4) = 0;")
+    mm3_city_edit(c 00162E7E "edx * 4 + 0x1E4C" "edx * 4 + 0x1F94")
+    mm3_city_edit(c 00162F18 "ebx * 8 + 0x1F28;" "ebx * 8 + 0x21D8;")
+    mm3_city_edit(c 00162FA5 "ebx = ecx + ebx * 8 + -8;"
+        "ebx = esi + (ecx - esi - 0x1E78) * 3 + 0x2000 + ebx * 8 - 8;")
+    mm3_city_edit(c 0016352B "eax = edi + 0x1E50;" "eax = edi + 0x1F98;")
+    mm3_city_edit(c 0016352B "ebx = ecx + -80;" "ebx = edi + (ecx - edi - 0x1ECC) * 3 + 0x2004;")
+    mm3_city_edit(c 00163607 "eax = edi + 0x1E50;" "eax = edi + 0x1F98;")
+    mm3_city_edit(c 00163607 "ebx = edi + 0x1F34;" "ebx = edi + 0x21E4;")
     set(${source_variable} "${c}" PARENT_SCOPE)
 endfunction()
 
