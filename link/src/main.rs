@@ -18,7 +18,7 @@ use std::{io::Read, net::SocketAddr, sync::Arc, time::Duration};
 use tokio::{net::UdpSocket, sync::Semaphore, time::sleep};
 
 const ALPN: &[u8] = b"mm3-link/1";
-const FRIENDS: usize = 31; // a room of 32 (mm3_live_state.h), less the host
+const FRIENDS: usize = 63; // a room of 64 (mm3_live_state.h), less the host
 const TUNNEL_MAX: usize = 1540; // net_relay.c RELAY_DATAGRAM
 const HEAD: usize = 3;
 type Error = Box<dyn std::error::Error + Send + Sync>;

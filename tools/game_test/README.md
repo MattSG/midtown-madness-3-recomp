@@ -171,14 +171,16 @@ variable initial countdown. The unrelated pre-existing game remained running.
 
 ## Many players (`many_players.py`)
 
-A linked race with one real host, a few real joiners and stand-in players the host makes itself, so 32 players
-fit on one PC. It checks that every car exists and is where the host has it, and prints frame rates and traffic.
+A linked race with one real host, a few real joiners and stand-in players the host makes itself, so 64 players
+fit on one PC. It checks that every car exists and is where the host has it, and prints the speed (30 updates a
+second is full) and traffic.
 
 ```sh
-python tools/game_test/many_players.py --exe build/RelWithDebInfo/mm3_recomp.exe --game-dir game_files --save-template TPL --standins 30 --joiners 1
+python tools/game_test/many_players.py --exe build/RelWithDebInfo/mm3_recomp.exe --game-dir game_files --save-template TPL --standins 60 --joiners 3
 ```
 
-Many consoles joining, voice and the host's real upload need real copies (`--standins 0 --joiners 7`) or people.
+Four real copies and 60 stand-ins ran at full speed with every car in place. Many consoles joining and voice
+need real copies (`--standins 0 --joiners 7`) or people.
 
 ## Winning missions (`mission_win.py`)
 

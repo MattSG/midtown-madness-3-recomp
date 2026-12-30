@@ -69,7 +69,7 @@ static int available;
 static char result[128] = "not ready";
 /* Every car the player update touches (AI included), for the AI-start check. */
 #define MAX_CARS 64
-static struct { uint32_t player, vtable; float x, z, fx, fz; DWORD tick; } cars[MAX_CARS];
+static struct { uint32_t player, vtable, number; float x, z, fx, fz; DWORD tick; } cars[MAX_CARS];
 
 int mm3_keyboard_driving(void)
 {
@@ -210,6 +210,7 @@ static void sample_car(uint32_t player)
     if (slot < MAX_CARS) {
         cars[slot].player = player;
         cars[slot].vtable = MEM32(vehicle);
+        cars[slot].number = mm3_players_number(player);
         cars[slot].x = MEMF(body + 0xC8); cars[slot].z = MEMF(body + 0xD0);
         cars[slot].fx = MEMF(body + 0xBC); cars[slot].fz = MEMF(body + 0xC4);
         cars[slot].tick = GetTickCount();
@@ -528,8 +529,8 @@ static void teleport_answer(const char *command, char *reply, size_t size)
         for (unsigned i = 0; i < MAX_CARS && n < size - 160; ++i) {
             if (!cars[i].player || GetTickCount() - cars[i].tick > 500) continue;
             n += (size_t)snprintf(reply + n, size - n,
-                "%s{\"id\":%u,\"vt\":%u,\"player\":%s,\"x\":%.6g,\"z\":%.6g,\"fx\":%.6g,\"fz\":%.6g}",
-                reply[n - 1] == '[' ? "" : ",", cars[i].player, cars[i].vtable,
+                "%s{\"id\":%u,\"number\":%u,\"vt\":%u,\"player\":%s,\"x\":%.6g,\"z\":%.6g,\"fx\":%.6g,\"fz\":%.6g}",
+                reply[n - 1] == '[' ? "" : ",", cars[i].player, cars[i].number, cars[i].vtable,
                 cars[i].player == primary ? "true" : "false",
                 cars[i].x, cars[i].z, cars[i].fx, cars[i].fz);
         }

@@ -4,8 +4,8 @@ Usage: python tools/game_test/many_players.py --exe EXE --game-dir DIR --save-te
 
 The host makes the stand-ins itself (MM3_TEST_PLAYERS, src/mm3_players.c): real player objects and cars, with
 no console behind them. That covers the player tables, start places, race scripts, frame rate and the traffic a
-joiner receives. It does not cover many consoles joining, voice, or a host's own upload: the figure printed for
-that is one joiner's traffic times the number of joiners a full race would have. --joiners 7 --standins 0 is an
+joiner receives. It does not cover many consoles joining or voice. The host's upload in a full race is worked
+out from the joiners' traffic: every console sends its car to every other through the host. --joiners 7 --standins 0 is an
 all-real race, at about one CPU core and 450 MB of video memory each.
 Exit 0 when every copy survived, all cars exist, and joiners see them where the host does.
 """
@@ -14,8 +14,8 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
 from tools.game_test.run import Session
 
 PORT = 3075
-QUIET = {"RECOMP_APU_DSP": "0", "RECOMP_GPU_POLL_MS": "1", "RECOMP_NET": "nat", "MM3_LIVE_TRACE": "1"}
-FULL_RACE = 32
+QUIET = {"RECOMP_APU_DSP": "0", "RECOMP_NET": "nat", "MM3_LIVE_TRACE": "1"}
+FULL_RACE = 64
 
 
 class Meter(threading.Thread):
@@ -57,21 +57,35 @@ def rates(before, after):
             for i, (name, scale) in enumerate((("down_kB_s", 1000), ("up_kB_s", 1000), ("down_packets_s", 1)))}
 
 
-def missing(host, joiner, tolerance=8):
-    """The host's cars that the joiner does not see near the same place, each of the joiner's used once."""
-    left, lost = list(joiner), []
+def upload(down, joiners, players):
+    """Mbit/s the host sends when all players are real. Every console sends its car to every
+    other, all through the host, so each joiner hears players - 1 of them."""
+    return round((players - 1) ** 2 * down / joiners * 8 / 1000, 1)
+
+
+def apart(host, joiner, tolerance=20):
+    """{player number: metres} for the host's cars that the joiner has elsewhere, or None for not at all.
+    A moving car is a few metres behind on the other copy."""
+    there, lost = {c["number"]: c for c in joiner}, {}
     for car in host:
-        near = min(left, key=lambda c: math.hypot(c["x"] - car["x"], c["z"] - car["z"]), default=None)
-        if near is None or math.hypot(near["x"] - car["x"], near["z"] - car["z"]) > tolerance:
-            lost.append(car)
-        else:
-            left.remove(near)
+        other = there.get(car["number"])
+        far = other and math.hypot(other["x"] - car["x"], other["z"] - car["z"])
+        if other is None or far > tolerance:
+            lost[car["number"]] = other and round(far)
     return lost
 
 
-def frames(session):
-    path = session.run_dir / "frames.csv"
-    return path.read_bytes().count(b"\n") if path.exists() else 0
+def timing(session):
+    """(host seconds, game updates, seconds of game time dropped, frames shown) at the last flush."""
+    rows = [r.split(",") for r in (session.run_dir / "ticks.csv").read_text().splitlines()]
+    r = next(r for r in reversed(rows[1:]) if len(r) == len(rows[0]))  # the last line may be half written
+    return float(r[0]), int(r[1]), float(r[6]), int(r[9])
+
+
+def pace(before, after):
+    """30 updates a second is full speed; fewer, or dropped time, is a game that cannot keep up."""
+    s, updates, dropped, shown = (b - a for a, b in zip(before, after))
+    return {"updates_s": round(updates / s, 1), "dropped_s": round(dropped, 2), "fps": round(shown / s, 1)}
 
 
 class Race:
@@ -84,7 +98,7 @@ class Race:
 
     def copy(self, i):
         a = self.args
-        env = dict(QUIET, RECOMP_FPS_LIMIT=str(a.host_fps if i == 0 else a.joiner_fps),
+        env = dict(QUIET, MM3_TIMING_CSV="ticks.csv", RECOMP_FPS_LIMIT=str(a.host_fps if i == 0 else a.joiner_fps),
                    RECOMP_NET_PORT=str(PORT if i == 0 else PORT + 100 + i), MM3_LIVE_NAME="Host" if i == 0 else f"Real {i}")
         env.update({"RECOMP_NET_HOST": "1", "MM3_TEST_PLAYERS": str(a.standins)} if i == 0
                    else {"RECOMP_NET_PEERS": f"127.0.0.1:{self.meters[i - 1].port}"})
@@ -123,7 +137,7 @@ class Race:
         press(("start", 3), ("a", 7), ("down", .6), ("down", .6), *[("a", 2.5)] * 4)
         g.run({"steps": [{"action": "wait_log", "text": "[MM3_LIVE] Xbox Live menus", "timeout": 5}]})
         if i == 0:
-            press(("down", .6), ("down", .6), ("a", 2), *[("right", .15)] * 30)
+            press(("down", .6), ("down", .6), ("a", 2), *[("right", .15)] * (FULL_RACE - 2))
             press(*[("a", 1.5)] * 6)
             g.wait(2)
             g.capture()
@@ -143,7 +157,13 @@ class Race:
             self.joined.release()
             while not self.go.wait(.5):
                 g.check()
-        g.wait_player(timeout=90)
+        for left in range(18, -1, -1):              # 90 s, less when another copy fails
+            try:
+                g.wait_player(timeout=5)
+                break
+            except TimeoutError:
+                if self.errors or not left:
+                    raise
         self.driving.release()
         while not self.over.wait(.5):
             g.check()
@@ -156,25 +176,30 @@ class Race:
             return {}
         time.sleep(12)                              # the start's countdown
         host, start = self.copies[0], time.monotonic()
-        before, first = [m.counts() for m in self.meters], {i: frames(g) for i, g in self.copies.items()}
+        early = {i: g.query("cars", 3)["cars"] for i, g in sorted(self.copies.items())}
+        before, first = [m.counts() for m in self.meters], {i: timing(g) for i, g in self.copies.items()}
+        if self.args.profile:                       # where the game thread's time goes (teleport.c)
+            for g in self.copies.values():
+                g.request(f"profile {int(self.args.hold)} {g.run_dir / 'profile.txt'}", 2)
         time.sleep(self.args.hold)
         seconds, after = time.monotonic() - start, [m.counts() for m in self.meters]
-        result = {"fps": {i: round((frames(g) - first[i]) / seconds, 1) for i, g in self.copies.items()},
+        result = {"pace": {i: pace(first[i], timing(g)) for i, g in self.copies.items()},
                   "traffic": [rates(*pair) for pair in zip(before, after)]}
         views = {i: g.query("cars", 3)["cars"] for i, g in sorted(self.copies.items())}
+        result["apart_at_first"] = {i: apart(early[0], v) for i, v in early.items() if i}
         result["cars"] = {i: len(v) for i, v in views.items()}
         want = 1 + self.args.joiners + self.args.standins
         for i, v in views.items():
-            lost = missing(views[0], v)
+            lost = apart(views[0], v)
             if len(v) != want:
                 self.errors.append(f"copy {i} has {len(v)} cars, not {want}")
             if lost:
-                self.errors.append(f"copy {i} does not see {len(lost)} of the host's cars in place")
+                self.errors.append(f"copy {i} has cars elsewhere than the host (player: metres): {lost}")
         for g in self.copies.values():
             g.capture()
         if result["traffic"]:
             down = max(t["down_kB_s"] for t in result["traffic"])
-            result["host_upload_estimate_kB_s"] = round(down * (FULL_RACE - 1))
+            result["host_upload_mbit_s"] = {n: upload(down, self.args.joiners, n) for n in (8, 16, 32, FULL_RACE)}
         result["standins_made"] = host.log_text.count("[MM3_PLAYERS] stand-in")
         result["runs"] = {i: str(g.run_dir) for i, g in self.copies.items()}
         return result
@@ -211,6 +236,7 @@ def main():
     p.add_argument("--host-fps", type=int, default=60)
     p.add_argument("--joiner-fps", type=int, default=30)
     p.add_argument("--hold", type=float, default=15, help="seconds measured in the race")
+    p.add_argument("--profile", action="store_true", help="write each copy's profile.txt")
     p.add_argument("--timeout", type=float, default=170)
     args = p.parse_args()
     if args.standins < 0 or args.joiners < 0 or 1 + args.standins + args.joiners > FULL_RACE:

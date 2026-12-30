@@ -81,6 +81,7 @@ static void check_teleport_queue(void)
 void sub_002203E5_original(void) { ++updates; assert(g_ecx == expected_update_player); }
 void mm3_mods_player_update(void) { ++feature_ticks; }
 void mm3_players_move(uint32_t player) { (void)player; }
+uint32_t mm3_players_number(uint32_t player) { (void)player; return 0; }
 
 static void check_keyboard_context(void)
 {

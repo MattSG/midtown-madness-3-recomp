@@ -1,13 +1,13 @@
 # The voice-chat table's constructor makes 8 seats of 0x4C bytes, and adding a
 # player checks no bound, so the ninth writes past the table. A linked game takes
-# more players (src/mm3_players.c): make 32 seats.
+# more players (src/mm3_players.c): make 64 seats.
 function(mm3_add_voice_seats source_variable)
     set(content "${${source_variable}}")
     string(FIND "${content}" "\r\n" crlf)
     foreach(edit
-        "PUSH32(esp, 0x260)|=PUSH32(esp, 0x980)"
-        "PUSH32(esp, 0x1959F2)|\n    PUSH32(esp, 8)|=PUSH32(esp, 0x1959F2)|\n    PUSH32(esp, 32)"
-        "_fa = (uint32_t)(edi) & 0xFFFFFFFFu| _fb = (uint32_t)(0x260) & 0xFFFFFFFFu|=_fa = (uint32_t)(edi) & 0xFFFFFFFFu| _fb = (uint32_t)(0x980) & 0xFFFFFFFFu")
+        "PUSH32(esp, 0x260)|=PUSH32(esp, 0x1300)"
+        "PUSH32(esp, 0x1959F2)|\n    PUSH32(esp, 8)|=PUSH32(esp, 0x1959F2)|\n    PUSH32(esp, 64)"
+        "_fa = (uint32_t)(edi) & 0xFFFFFFFFu| _fb = (uint32_t)(0x260) & 0xFFFFFFFFu|=_fa = (uint32_t)(edi) & 0xFFFFFFFFu| _fb = (uint32_t)(0x1300) & 0xFFFFFFFFu")
         # "|" stands for ";", which would split the list; "|=" parts old from new.
         string(FIND "${edit}" "|=" middle)
         string(SUBSTRING "${edit}" 0 ${middle} original)

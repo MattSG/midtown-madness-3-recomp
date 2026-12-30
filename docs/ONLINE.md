@@ -1,8 +1,8 @@
 # Playing online
 
 Highly experimental. The game's own **Xbox Live** and **System Link** menus work
-between linked players over the internet. A race takes up to 32
-players in the menu; more than 10 in one race is untested.
+between linked players over the internet. Up to 64 can
+race together (see [Many players](#many-players)).
 
 ## Play with friends (no port forwarding)
 
@@ -36,6 +36,22 @@ through a public relay, which adds some delay. Traffic is encrypted end to end.
 The builder does not include `mm3_link` yet. For now, [build from source](../README.md#build-and-play)
 with Rust installed, and run `cargo build --release` in `link/` before building the game.
 It has been tested with two copies of the game on one PC, not yet between two homes.
+
+## Many players
+
+The host picks the number in Host Setup > **PLAYERS**, 8 unless raised. Every car's
+position reaches every player through the host's PC, so what counts is the host's upload:
+
+| Players | Host's upload |
+|---|---|
+| 8 | 1 Mbit/s |
+| 16 | 4 Mbit/s |
+| 32 | 15 Mbit/s |
+| 64 | 63 Mbit/s |
+
+Allow a third more for the link's own overhead. Tested with 64 cars at full speed, four of
+them real copies of the game on one PC and the rest stand-ins; not yet with that many people.
+The names on screen run off the bottom after about 28.
 
 ## By address instead
 

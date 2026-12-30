@@ -6,8 +6,9 @@
 
 #include <stdint.h>
 
-#define LIVE_ROOM 32            /* most players in a linked game (mm3_players.c) */
+#define LIVE_ROOM 64            /* most players in a linked game (mm3_players.c) */
 #define LIVE_PLAYERS (LIVE_ROOM - 1)    /* the others */
+#define LIVE_PENDING 31         /* invites, and answers, kept at once: all must fit LIVE_PACKET_MAX */
 #define LIVE_EXPIRE_MS 6000
 #define LIVE_PACKET_MAX 1400
 
@@ -38,8 +39,8 @@ typedef struct {
     uint32_t state;             /* presence bits */
     uint8_t playing[8];         /* the game they are in */
     LiveGame game;              /* the one they host */
-    LiveInvite invite[LIVE_PLAYERS];
-    LiveAnswer answer[LIVE_PLAYERS];
+    LiveInvite invite[LIVE_PENDING];
+    LiveAnswer answer[LIVE_PENDING];
     uint32_t seen;              /* ms; receiver only */
     int hidden;                 /* removed from our friends; receiver only */
 } LivePlayer;

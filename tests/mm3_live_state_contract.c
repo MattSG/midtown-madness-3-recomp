@@ -111,13 +111,15 @@ int main(void)
     live_expire(&b, LIVE_EXPIRE_MS);
     assert(!live_find(&b, 8 + LIVE_PLAYERS));
 
-    /* Everyone invited and answered still fits a packet. */
+    /* Everyone invited: the packet still fits, the oldest invites give way. */
     {
         LiveState full = {{0}}, seen = {{0}};
         full.me = a.me;
         for (i = 0; i < LIVE_PLAYERS; i++) { full.other[i].xuid = 100 + i; live_invite(&full, 100 + i, id); }
         n = live_pack(&full.me, wire);
         assert(n && n <= LIVE_PACKET_MAX && live_receive(&seen, wire, n, 1));
+        for (i = 0; i < LIVE_PENDING; i++) { full.me.answer[i].from = 100 + i; }
+        assert(live_pack(&full.me, wire));
         seen.me.xuid = 99 + LIVE_PLAYERS;
         assert(live_friend(&seen, &seen.other[0], game) & LIVE_RECEIVED_INVITE);
     }

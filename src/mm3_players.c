@@ -123,12 +123,58 @@ static int standins_wanted(void)
     return n;
 }
 
+/* Bits a player's number and place take in the game's messages
+ * (scripts/mm3_player_bits_seam.cmake). 4 is what a console sends. */
+uint32_t mm3_player_bits(void)
+{
+    return mm3_live_linked() ? 7 : 4;
+}
+
+static uint32_t guest_malloc(uint32_t bytes)
+{
+    uint32_t ecx = g_ecx, edx = g_edx, eax = g_eax, at;
+    g_eax = bytes;
+    PUSH32(g_esp, 0);
+    sub_00170EE2();
+    at = g_eax;
+    g_eax = eax;
+    g_ecx = ecx;
+    g_edx = edx;
+    return at;
+}
+
+/* The bitmap of used player numbers, at +3A4 of the list: +4 the bytes, +C how
+ * many. The game's own two are 16 numbers; a linked game gets 128. */
+static void raise_numbers(uint32_t map)
+{
+    uint32_t old = MEM32(map + 4), bytes = MEM32(map + 0xC), bigger;
+    if (!mm3_live_linked() || bytes >= 16 || !(bigger = guest_malloc(16))) return;
+    memset((void *)XBOX_PTR(bigger), 0, 16);
+    memcpy((void *)XBOX_PTR(bigger), (void *)XBOX_PTR(old), bytes);
+    MEM32(map + 4) = bigger;        /* the old bytes are lost, once a run */
+    MEM32(map + 0xC) = 16;
+}
+
+/* A joiner marks the numbers the host tells it, used and free again, in its own bitmap. */
+extern void sub_001F734A_original(void), sub_001F735E_original(void);
+void sub_001F734A(void)
+{
+    raise_numbers(0x407D38u + 0x3A4);
+    sub_001F734A_original();
+}
+
+void sub_001F735E(void)
+{
+    raise_numbers(0x407D38u + 0x3A4);
+    sub_001F735E_original();
+}
+
 /* Adds a player object: ECX the list, (connection, split-screen view or -1).
- * +3A8 and +3B0 are the bitmap of used player numbers and its bytes; the game
- * does not check that one is left. */
+ * The game does not check that a number is left. */
 extern void sub_00202777_original(void);
 void sub_00202777(void)
 {
+    raise_numbers(g_ecx + 0x3A4);
     uint32_t bits = MEM32(g_ecx + 0x3A8), bytes = MEM32(g_ecx + 0x3B0), i;
     int standin = standins_wanted() && !MEM32(g_esp + 4) && MEM32(g_esp + 8) == 0xFFFFFFFFu;
     for (i = 0; i < bytes && MEM8(bits + i) == 0xFF; i++) {}
@@ -141,15 +187,109 @@ void sub_00202777(void)
     }
     sub_00202777_original();
     if (!standin || !g_eax || s_standins == MAX_STANDINS) return;
+    /* +1D4: the connection, FF none. A joiner lets the host's connection move
+     * the player with none, the host's own; the stand-ins must not claim that. */
+    MEM8(g_eax + 0x1D4) = (uint8_t)(0x80 + s_standins);
     s_standin[s_standins++] = g_eax;
     fprintf(stderr, "[MM3_PLAYERS] stand-in %d is player %u of %u\n", s_standins, MEM8(g_eax + 0x149), bytes * 8);
     fflush(stderr);
+}
+
+/* A race's players get their cars: the host's own (ESI the player, one
+ * argument), then one per console. A stand-in has no console, so it is asked for here. */
+extern void sub_00184593_original(void);
+extern void sub_001FB5A2(void);
+void sub_00184593(void)
+{
+    uint32_t handler = MEM32(g_ebx + 0xAA4), esi = g_esi;
+    sub_00184593_original();
+    for (int i = 0; i < s_standins; i++) {
+        g_esi = s_standin[i];
+        PUSH32(g_esp, handler);
+        PUSH32(g_esp, 0);
+        sub_001FB5A2();
+    }
+    g_esi = esi;
+}
+
+/* +380 of the list is a ring of its players: +8 of a link the player. */
+static uint32_t player_after(uint32_t *link)
+{
+    uint32_t ring = MEM32(0x407D38u + 0x380), at;
+    if (!xbox_GuestMapped(ring, 12)) return 0;
+    *link = MEM32(*link ? *link : ring);
+    if (*link == ring || !xbox_GuestMapped(*link, 12) || !xbox_GuestMapped(at = MEM32(*link + 8), 0x240)) return 0;
+    return at;
+}
+
+/* The number is the same on every console, unlike an address. +24 of a player
+ * is the vehicle, whose +74 is the updated player object. */
+uint32_t mm3_players_number(uint32_t player)
+{
+    uint32_t link = 0, at;
+    while ((at = player_after(&link)))
+        if (xbox_GuestMapped(MEM32(at + 0x24), 0x78) && MEM32(MEM32(at + 0x24) + 0x74) == player)
+            return MEM8(at + 0x149);
+    return 0;
+}
+
+/* The network library's settings are read: ECX the library, whose +E is how
+ * many consoles it will hold a link to. The game has 32; the next could not join. */
+extern void sub_002B2320_original(void);
+void sub_002B2320(void)
+{
+    uint32_t library = g_ecx;
+    sub_002B2320_original();
+    if (mm3_live_linked() && MEM8(library + 0xE) < LIVE_ROOM) MEM8(library + 0xE) = LIVE_ROOM;
+}
+
+/* Many players at once, and a car (+EC its player's number) can reach a joiner
+ * before its player does. The game would give it to player 0, a null pointer
+ * (scripts/mm3_early_car_seam.cmake); it waits here instead. */
+static struct { uint32_t car, kind, number; } s_early[LIVE_ROOM];
+
+void mm3_players_early_car(uint32_t car)
+{
+    int free = -1;
+    for (int i = 0; i < LIVE_ROOM; i++) {
+        if (s_early[i].car == car) s_early[i].car = 0;
+        if (!s_early[i].car) free = i;
+    }
+    if (free < 0) return;
+    s_early[free].car = car;
+    s_early[free].kind = MEM32(car);
+    s_early[free].number = MEM32(car + 0xEC);
+}
+
+extern void sub_001827C2(void);         /* a player gets a car: ECX the player, (car) */
+static void give_early_cars(void)
+{
+    for (int i = 0; i < LIVE_ROOM; i++) {
+        uint32_t car = s_early[i].car, number = s_early[i].number, link = 0, at;
+        if (!car) continue;
+        if (!xbox_GuestMapped(car, 0xF0) || MEM32(car) != s_early[i].kind || MEM32(car + 0xEC) != number) {
+            s_early[i].car = 0;         /* gone meanwhile, or another player's */
+            continue;
+        }
+        while ((at = player_after(&link)) && MEM8(at + 0x149) != number) {}
+        if (!at) continue;
+        s_early[i].car = 0;
+        uint32_t eax = g_eax, ecx = g_ecx, edx = g_edx;
+        g_ecx = at;
+        PUSH32(g_esp, car);
+        PUSH32(g_esp, 0);
+        sub_001827C2();
+        g_eax = eax;
+        g_ecx = ecx;
+        g_edx = edx;
+    }
 }
 
 /* A stand-in's car: +24 the vehicle, whose +74 is the updated player object;
  * then as teleport.c finds a body. Body +20 is its speed, +BC its heading. */
 void mm3_players_move(uint32_t player)
 {
+    give_early_cars();
     for (int i = 0; i < s_standins; i++) {
         uint32_t at = s_standin[i];
         if (!xbox_GuestMapped(at, 0x240) || !xbox_GuestMapped(at = MEM32(at + 0x24), 0x78) ||
@@ -182,7 +322,7 @@ static void swap_same_length(char *text, uint32_t length, const char *from, cons
 /* Around lua_dobuffer (gameplay_fixes.c): ECX state, EDX text, [ESP+4] length. */
 void mm3_players_script(void (*run)(void))
 {
-    char k_general[sizeof k_places + 160];
+    char k_general[sizeof k_places + 320];
     uint32_t length = MEM32(g_esp + 4), extra, bigger;
     char *text;
     if (!mm3_live_linked() || !length || length > 1024 * 1024 || !xbox_GuestMapped(g_edx, length)) {
@@ -202,7 +342,10 @@ void mm3_players_script(void (*run)(void))
     if (standins_wanted()) {                /* here the race's players exist, their cars not yet */
         s_standins = 0;
         extra += (uint32_t)snprintf(k_general + extra, sizeof k_general - extra,
-            "for i = 1, %d, 1 do\n  lobbyPlayerAdd(\"Test \" .. i, lobbyGetModelId(1), lobbyGetPhyModelId(1), 0, 0)\nend\n",
+            /* sounds for a player without a console would all play here, more than the host has room for */
+            "function mm3_none() end\n"
+            "soundAddSongPlayer = mm3_none  soundPlayMusicPlayer = mm3_none\n"
+            "for i = 1, %d, 1 do\n  lobbyPlayerAdd(\"Test \" .. i, lobbyGetModelId(1), lobbyGetColor(1), 0, 0)\nend\n",
             standins_wanted());
     }
     uint32_t ecx = g_ecx, edx = g_edx;
