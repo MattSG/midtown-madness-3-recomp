@@ -7,9 +7,9 @@
 Play the original Xbox racing game **Midtown Madness 3** natively on Windows and
 Linux, without an emulator: sharper, smoother, in widescreen, and with friends.
 
-[![Promo video of the Midtown Madness 3 PC port](docs/media/promo.webp)](https://cdn.jsdelivr.net/gh/MattSG/midtown-madness-3-recomp@8a4f44f3586357e33bcf109994835a5fd7287c48/mm3-promo.mp4)
+[![Promo video of the Midtown Madness 3 PC port](docs/media/promo.webp)](https://cdn.jsdelivr.net/gh/MattSG/midtown-madness-3-recomp@2e4b40ac4c655f77cc2811cfd32aaa298243e872/mm3-promo.mp4)
 
-[**Watch the video**](https://cdn.jsdelivr.net/gh/MattSG/midtown-madness-3-recomp@8a4f44f3586357e33bcf109994835a5fd7287c48/mm3-promo.mp4) (54 seconds, no sound)
+[**Watch the video**](https://cdn.jsdelivr.net/gh/MattSG/midtown-madness-3-recomp@2e4b40ac4c655f77cc2811cfd32aaa298243e872/mm3-promo.mp4) (54 seconds, no sound)
 
 **No game files are included: you need a dump of your own disc.** The builder
 translates it to native x64 code with [xboxrecomp](https://github.com/MattSG/xboxrecomp).
