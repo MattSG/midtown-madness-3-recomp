@@ -56,6 +56,18 @@ int main(int argc, char **argv)
         for (Option &o : g_options) if (o.env == env) return o;
         assert(false); return g_options[0];
     };
+    /* Hosting makes a friend code once and keeps it; joining never invents one. */
+    option("MM3_LINK").value = "join"; option("MM3_LINK_CODE").value = "";
+    options_changed();
+    assert(option("MM3_LINK_CODE").shown && option("MM3_LINK_CODE").value.empty());
+    assert(option("MM3_LIVE_NAME").shown);
+    option("MM3_LINK").value = "host";
+    options_changed();
+    const Rml::String code = option("MM3_LINK_CODE").value;
+    assert(code.size() == 19 && code[4] == '-');
+    options_changed();
+    assert(option("MM3_LINK_CODE").value == code);
+    option("MM3_LINK").value = ""; option("MM3_LINK_CODE").value = "";
     const Rml::String damage = option("MM3_MOD_DAMAGE").value, net = option("RECOMP_NET").value;
     option("MM3_MOD_DAMAGE").value = "0"; option("RECOMP_NET").value = "";
     options_changed();
@@ -63,7 +75,8 @@ int main(int argc, char **argv)
     assert(!option("RECOMP_NET_PEERS").shown && option("RECOMP_NET").shown);
     option("MM3_MOD_DAMAGE").value = "1"; option("RECOMP_NET").value = "nat";
     options_changed();
-    assert(option("MM3_DAMAGE_PERCENT").shown && option("RECOMP_NET_PEERS").shown);
+    assert(option("MM3_DAMAGE_PERCENT").shown && option("RECOMP_NET_PEERS").shown &&
+           option("RECOMP_NET_HOST").shown && option("RECOMP_NET_ROOM").shown);
     option("MM3_MOD_DAMAGE").value = damage; option("RECOMP_NET").value = net;
     options_changed();
     save_and_export();

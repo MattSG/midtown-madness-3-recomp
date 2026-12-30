@@ -9,6 +9,7 @@
 #include <string.h>
 #include <ctype.h>
 #include <stdint.h>
+#include <random>
 #include "mods/mods.h"
 #include "keymap_spec.h"
 #include "ui/rmlui_host.h"
@@ -266,15 +267,26 @@ Rml::Vector<Option> g_options = {
     {"Audio", "Sound processor", "The Xbox's audio DSP, run as on the console: reverb, 3D sound and the game's "
      "own mix. Heavy on the CPU: if sound stutters, turn it off to hear the voices mixed directly, without those effects.",
      "RECOMP_APU_DSP", "1", "", {{"1", "On (accurate, CPU heavy)"}, {"0", "Off (faster, no effects)"}}},
-    {"Network", "Network (experimental)", "EXPERIMENTAL: expect rough edges. System link works between copies "
-     "on one PC, a LAN or (with Direct play) the internet; Xbox Live is untested.", "RECOMP_NET", "", "", {{"", "Off"}, {"nat", "On"}}},
+    {"Network", "Play with friends (experimental)", "Over the internet, nothing to set up on the router. One of you hosts and sends the others "
+     "the friend code; everyone then picks Multiplayer > Xbox Live in the game. The host's game must stay running.",
+     "MM3_LINK", "", "", {{"", "Off"}, {"host", "Host"}, {"join", "Join"}}},
+    {"", "Friend code", "Hosting: send this to your friends, only people you trust. Joining: type the host's code.",
+     "MM3_LINK_CODE", "", "", {{"", ""}}, 0, false, false, false, false, "MM3_LINK"},
+    {"", "Your name", "What friends see in the Xbox Live menus: up to 15 letters, numbers and spaces.",
+     "MM3_LIVE_NAME", "", "", {{"", ""}}, 0, false, false, false, false, "MM3_LINK"},
+    {"", "Network by address (experimental)", "Not needed to play with friends. EXPERIMENTAL: expect rough edges. System link works between copies "
+     "on one PC, a LAN or (host, or join by address) the internet; Xbox Live is untested.", "RECOMP_NET", "", "", {{"", "Off"}, {"nat", "On"}}},
     {"", "Xbox Live (experimental)", "EXPERIMENTAL, untested sign-in. Signs in to Insignia as your xemu console: make an Insignia account in xemu, then "
      "run python tools/xbl/import_xemu_console.py once.", "", "", "", {{"", "Insignia"}}, 0, false, false, false,
      false, "RECOMP_NET"},
-    {"", "Direct play (experimental)", "EXPERIMENTAL: internet System Link, tested only between copies on one PC. Other players to link with, "
-     "as address:port, comma separated. One side is enough: the other is found when it first hears "
-     "from you.", "RECOMP_NET_PEERS", "", "", {{"", ""}}, 0, false, false, false, false, "RECOMP_NET"},
-    {"", "Your port", "UDP port other players reach you on. Forward it on your router to be found.",
+    {"", "Host online game (experimental)", "Friends join this PC over the internet: forward Your port (UDP) on your router and give them "
+     "your public address. Then everyone uses System Link in the game. Stays up while your game runs.",
+     "RECOMP_NET_HOST", "", "", {{"", "Off"}, {"1", "On"}}, 0, false, false, false, false, "RECOMP_NET"},
+    {"", "Join address (experimental)", "The host's or server's address:port. Not used while you host. Without a host, "
+     "list the other players here, comma separated.", "RECOMP_NET_PEERS", "", "", {{"", ""}}, 0, false, false, false, false, "RECOMP_NET"},
+    {"", "Room name", "Everyone playing together types the same name. Keeps groups apart; not a secure password.",
+     "RECOMP_NET_ROOM", "", "", {{"", ""}}, 0, false, false, false, false, "RECOMP_NET"},
+    {"", "Your port", "UDP port other players reach you on. Forward it on your router if you host.",
      "RECOMP_NET_PORT", "3075", "", {{"", ""}}, 0, false, false, false, false, "RECOMP_NET"},
     {"Developer", "Developer HUD", "Position, damage, speed, RPM and gear. Needs tools\\debug-features\\prepare.py.",
      "MM3_DEV_HUD", "", "", {{"", "Off"}, {"1", "On"}}},
@@ -740,8 +752,28 @@ void update_edges()
     }
 }
 
+/* Hosting needs a friend code: a random one the first time, then kept. */
+void ensure_link_code()
+{
+    static const char letters[] = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";   /* 32, no lookalikes */
+    Option *mode = nullptr, *code = nullptr;
+    for (Option &o : g_options) {
+        if (o.env == "MM3_LINK") mode = &o;
+        if (o.env == "MM3_LINK_CODE") code = &o;
+    }
+    if (!mode || !code || mode->value != "host" || !code->value.empty())
+        return;
+    std::random_device random;
+    for (int i = 0; i < 16; ++i) {
+        if (i && i % 4 == 0)
+            code->value += '-';
+        code->value += letters[random() & 31];
+    }
+}
+
 void options_changed()
 {
+    ensure_link_code();
     g_dev = option_on(mm3_mods[MM3_MOD_DEV_TOOLS].env);
     for (Option &o : g_options)
         o.shown = (g_dev || !o.dev) && (o.needs.empty() || option_on(o.needs));
@@ -942,6 +974,7 @@ void set_env(const char *name, const char *value)
 
 void save_and_export()
 {
+    ensure_link_code();
     FILE *f = fopen(kSettingsFile, "w");
     for (const Option &o : g_options) {
         if (o.env.empty())   /* a note, not a setting */

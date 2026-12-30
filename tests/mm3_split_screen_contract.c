@@ -47,7 +47,7 @@ static void piece(void) {
     g_esp = esp;
 }
 void sub_00115015_original(void) { piece(); }
-void sub_00115B9E_original(void) { piece(); }
+void mm3_players_race_list(void) { piece(); }
 void sub_00114DA0_original(void) { piece(); }
 void sub_0011D808_original(void) { piece(); }
 void sub_0023F09B_original(void) { piece(); }

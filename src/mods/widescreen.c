@@ -179,8 +179,18 @@ void sub_001EEC53(void)
     sub_001EEC53_original();
 }
 
+/* The race's menus (ECX), whose +1C is varShowSyncMenu: "Waiting for players". */
+static volatile uint32_t s_race_menus;
+extern void sub_001272F4_original(void);
+void sub_001272F4(void)
+{
+    s_race_menus = g_ecx;
+    sub_001272F4_original();
+}
+
 int mm3_pause_ui_active(void)
 {
+    if (s_race_menus && *(const volatile uint8_t *)XBOX_PTR(s_race_menus + 0x1Cu) == 1) return 1;
     /* PAL pause singleton (001E25C1): open 001E2CD5 sets +2 and resume
      * 001E2BDA clears it. Its controls use several textures/draws, all in
      * the same 4:3 layout; they must not get individual race-HUD anchors.

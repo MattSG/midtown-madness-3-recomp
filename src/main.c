@@ -12,6 +12,7 @@
 #include "mods/teleport.h"
 #include "mm3_asset_cache.h"
 #include "nv2a_pb_recovery.h"
+#include "mm3_link.h"
 #include "mm3_performance_profile.h"
 #include "mods/mods.h"
 #include <xbox_host.h>
@@ -340,6 +341,14 @@ int main(void)
     const char *scripted = getenv("RECOMP_PB_EXEC");
     if ((!scripted || !*scripted) && !mm3_launcher())
         return 0;
+
+    const char *link_error = mm3_link_start();   /* sets RECOMP_NET*; before anything reads them */
+    if (link_error) {
+        fprintf(stderr, "[MM3_LINK] %s\n", link_error);
+        fflush(stderr);
+        if (!getenv("MM3_NO_DIALOGS"))
+            MessageBoxA(NULL, link_error, "Play with friends", 0x30 /* MB_ICONWARNING */);
+    }
 
     /* Preserve MM3's inherited completion of authored partial mip chains.
      * The renderer's generic default retains guest levels. Configure before

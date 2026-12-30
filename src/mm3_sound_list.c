@@ -154,3 +154,20 @@ void sub_000CE60F(void)
     g_ebx = kept_ebx; g_esi = kept_esi; g_edi = kept_edi;
     g_esp += 8u;                        /* ret 4 */
 }
+
+/* The last of a list, ECX, +10 its count. The game has 64 buffers to place sounds in the world with (0x00407628, +C the
+ * list of free ones) and takes the last of them without looking at the count: with none left it used whatever lies
+ * before the list as a buffer and ruined its heap. The start of a race with 60 cars gets there. Its callers know what to do
+ * with a buffer of 0, so an empty list gives one: the count itself. */
+void sub_00079626_original(void);
+void sub_00079626(void)
+{
+    static int said;
+    if (g_ecx != MEM32(0x00407628u) + 0xCu || MEM32(g_ecx + 0x10u)) { sub_00079626_original(); return; }
+    if (!said) {
+        said = 1;
+        fprintf(stderr, "[MM3_SOUNDS] all 64 buffers for sounds in the world are in use\n");
+    }
+    g_eax = g_ecx + 0x10u;
+    g_esp += 4u;                        /* ret */
+}

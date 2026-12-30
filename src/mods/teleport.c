@@ -19,6 +19,7 @@
 #include "recomp_types.h"
 #include "teleport.h"
 #include "guest_state.h"
+#include "../mm3_players.h"
 #include "platform/line_server.h"
 
 #if !defined(_WIN32)
@@ -67,7 +68,8 @@ static uint32_t requested_world;
 static int available;
 static char result[128] = "not ready";
 /* Every car the player update touches (AI included), for the AI-start check. */
-static struct { uint32_t player, vtable; float x, z, fx, fz; DWORD tick; } cars[16];
+#define MAX_CARS 64
+static struct { uint32_t player, vtable, number; float x, z, fx, fz; DWORD tick; } cars[MAX_CARS];
 
 int mm3_keyboard_driving(void)
 {
@@ -191,7 +193,7 @@ static void sample_car(uint32_t player)
     /* body_for without its player-vehicle vtable check: AI opponents may
      * drive through another vehicle interface with the same car layout. */
     uint32_t vehicle, car, simulation, body;
-    unsigned i, slot = 16;
+    unsigned i, slot = MAX_CARS;
     if (!mapped(player, 0x7A0)) return;
     vehicle = MEM32(player + 0x19C);
     if (!mapped(vehicle, 0x2C)) return;
@@ -202,12 +204,13 @@ static void sample_car(uint32_t player)
     body = MEM32(simulation + 4);
     if (!mapped(body, 0x1C4)) return;
     AcquireSRWLockExclusive(&lock);
-    for (i = 0; i < 16; ++i) {
+    for (i = 0; i < MAX_CARS; ++i) {
         if (cars[i].player == player || GetTickCount() - cars[i].tick > 2000) { slot = i; break; }
     }
-    if (slot < 16) {
+    if (slot < MAX_CARS) {
         cars[slot].player = player;
         cars[slot].vtable = MEM32(vehicle);
+        cars[slot].number = mm3_players_number(player);
         cars[slot].x = MEMF(body + 0xC8); cars[slot].z = MEMF(body + 0xD0);
         cars[slot].fx = MEMF(body + 0xBC); cars[slot].fz = MEMF(body + 0xC4);
         cars[slot].tick = GetTickCount();
@@ -373,6 +376,7 @@ void sub_002203E5(void)
         InterlockedExchange(&keyboard_active, active);
     }
     if (enabled) sample_car(g_ecx);
+    mm3_players_move(g_ecx);
     if (enabled && g_ecx == primary) {
         LONG which = InterlockedExchange(&force_request, 0);
         if (which) { run_force(which); InterlockedIncrement(&force_done); }
@@ -522,11 +526,11 @@ static void teleport_answer(const char *command, char *reply, size_t size)
         uint32_t primary = primary_player();
         size_t n = (size_t)snprintf(reply, size, "{\"cars\":[");
         AcquireSRWLockShared(&lock);
-        for (unsigned i = 0; i < 16 && n < size - 160; ++i) {
+        for (unsigned i = 0; i < MAX_CARS && n < size - 160; ++i) {
             if (!cars[i].player || GetTickCount() - cars[i].tick > 500) continue;
             n += (size_t)snprintf(reply + n, size - n,
-                "%s{\"id\":%u,\"vt\":%u,\"player\":%s,\"x\":%.6g,\"z\":%.6g,\"fx\":%.6g,\"fz\":%.6g}",
-                reply[n - 1] == '[' ? "" : ",", cars[i].player, cars[i].vtable,
+                "%s{\"id\":%u,\"number\":%u,\"vt\":%u,\"player\":%s,\"x\":%.6g,\"z\":%.6g,\"fx\":%.6g,\"fz\":%.6g}",
+                reply[n - 1] == '[' ? "" : ",", cars[i].player, cars[i].number, cars[i].vtable,
                 cars[i].player == primary ? "true" : "false",
                 cars[i].x, cars[i].z, cars[i].fx, cars[i].fz);
         }

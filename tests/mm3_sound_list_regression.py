@@ -83,6 +83,18 @@ static void frame(void){float t=0.25f;uint32_t a;memcpy(&a,&t,4);memset(updates,
  PUSH32(g_esp,0x12348u);sub_000CE569();}
 static int listed(void){uint32_t h=MEM32(LIST+4),n,c=0;for(n=MEM32(h);n!=h;n=MEM32(n)){c++;check(MEM32(MEM32(n)+4)==n,"links");}
  check(c==MEM32(LIST+8),"count");return(int)c;}
+#if FIXED
+/* the game's last-of-a-list: only an empty list of sound buffers is answered here, with a 0 */
+void sub_00079626(void);static int asked;
+void sub_00079626_original(void){asked++;g_eax=0;g_esp+=4;}
+static uint32_t last(uint32_t list){uint32_t e=g_esp;g_ecx=list;PUSH32(g_esp,0x12349u);sub_00079626();check(g_esp==e,"stack");return g_eax;}
+static void buffers(void){MEM32(0x407628u)=0x3E0000u;MEM32(0x3E001Cu)=0;
+ check(MEM32(last(0x3E000Cu))==0&&!asked,"no buffer left");
+ MEM32(0x3E001Cu)=1;last(0x3E000Cu);check(asked==1,"a buffer left");
+ MEM32(0x3E0110u)=0;last(0x3E0100u);check(asked==2,"another list");}
+#else
+static void buffers(void){}
+#endif
 int main(int argc,char**argv){int i;(void)argc;
  g_xbox_mem_offset=(ptrdiff_t)calloc(0x800000,1);g_esp=0x400000;
  MEM32(LIST+4)=0x3F0000;MEM32(0x3F0000)=MEM32(0x3F0004)=0x3F0000;
@@ -97,6 +109,7 @@ int main(int argc,char**argv){int i;(void)argc;
   if(action==4){play(2);check(listed()==4,"played again");frame();check(updates[2]==1,"runs again");}}
  for(i=0;i<4;i++)if(sound[i])destroy(i);
  frame();check(listed()==0,"empty");
+ buffers();
  printf("ok live=%%u\n",live);return 0;}
 '''
 

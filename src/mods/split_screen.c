@@ -19,7 +19,7 @@ extern void sub_001A6CE3_original(void), sub_001A6875_original(void);
 extern void sub_0011FE40_original(void), sub_0011D808_original(void), sub_0023F09B_original(void), sub_00069807_original(void);
 extern void sub_00120855_original(void), sub_000C5D0D_original(void), sub_00102106_original(void);
 extern void sub_001F34F7_original(void), sub_0011C368_original(void), sub_000C5C27(void);
-extern void sub_001155DD_original(void), sub_00115015_original(void), sub_00115B9E_original(void), sub_00114DA0_original(void);
+extern void sub_001155DD_original(void), sub_00115015_original(void), mm3_players_race_list(void), sub_00114DA0_original(void);
 extern void sub_000383AC(void), sub_000383BD(void);
 extern void sub_001EB222(void), sub_001F3830(void), sub_001F47E4(void);
 
@@ -435,5 +435,5 @@ static void status_piece(void (*draw)(void), uint32_t count)
 }
 
 void sub_00115015(void) { status_piece(sub_00115015_original, 9); }
-void sub_00115B9E(void) { status_piece(sub_00115B9E_original, 7); }
+void sub_00115B9E(void) { status_piece(mm3_players_race_list, 7); }
 void sub_00114DA0(void) { status_piece(sub_00114DA0_original, 6); }

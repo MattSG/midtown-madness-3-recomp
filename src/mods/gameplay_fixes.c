@@ -4,6 +4,7 @@
 #include "recomp_types.h"
 #include "xbox_memory_layout.h"
 #include "mods.h"
+#include "../mm3_players.h"
 
 extern void sub_00088A6E_original(void);
 extern void sub_00235D1C_original(void);
@@ -63,7 +64,7 @@ void sub_00088A6E(void)
             if (fix_rental((char *)XBOX_PTR(g_edx), length))
                 fprintf(stderr, "[MM3_RENTAL_FIX] scheduled fallback before rival stop check\n");
     }
-    sub_00088A6E_original();
+    mm3_players_script(sub_00088A6E_original);
 }
 
 static int leaving_old_film(uint32_t filter)

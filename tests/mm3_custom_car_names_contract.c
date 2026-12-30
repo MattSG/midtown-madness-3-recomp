@@ -16,7 +16,7 @@ RECOMP_TLS RecompXmm g_xmm0, g_xmm1, g_xmm2, g_xmm3;
 RECOMP_TLS RecompXmm g_xmm4, g_xmm5, g_xmm6, g_xmm7;
 RECOMP_TLS RecompMmx g_mm0, g_mm1, g_mm2, g_mm3, g_mm4, g_mm5, g_mm6, g_mm7;
 
-static unsigned char memory[0x10000];
+static unsigned char memory[0x3C6000];
 static unsigned original_calls, constructor_calls;
 static const uint32_t stack = 0xD000, output = 0x1000, key = 0x2000;
 static const uint32_t heap_text = 0x3000;
@@ -56,7 +56,7 @@ void sub_00016148(void)
     size_t i;
     assert(g_eax == output);
     assert(MEM32(g_esp) == 0x0011C1BEu);
-    assert(source == stack - 64 && source > g_esp);
+    assert(source == stack - 256 && source > g_esp);
     ++constructor_calls;
     /* The real guest constructor copies text into guest-owned storage.
      * The seam fixture models that copy, preventing a stack-pointer result. */
@@ -142,7 +142,7 @@ int main(void)
         assert(g_xmm4.u[0] == 0x15151515 && g_xmm5.u[0] == 0x16161616);
         assert(g_xmm6.u[0] == 0x17171717 && g_xmm7.u[0] == 0x18181818);
         assert(MEM32(output + 4) == heap_text); /* no scratch pointer escapes */
-        memset((void *)XBOX_PTR(stack - 64), 0xCC, 64);
+        memset((void *)XBOX_PTR(stack - 256), 0xCC, 256);
         for (j = 0; j <= strlen(car_names[i].value); ++j)
             assert(MEM16(heap_text + (uint32_t)j * 2u) == (unsigned char)car_names[i].value[j]);
         assert(MEM32(stack) == 0x1044D3 && MEM32(stack + 4) == output);
@@ -156,6 +156,38 @@ int main(void)
         assert(g_ecx == 0xBAD && g_ebx == 0xBAD && g_fp_top == 7);
         assert(MEM32(output) == 0x12345678);
     }
+    {
+        static const char *const texts[][3] = {
+            {"SID_OL_SELECT_ACCOUNT", "Select a gamertag, or press Y to create a new account.", "Select a gamertag."},
+            {"SID_OL_SELECT_ACCOUNT", "Choisissez une identit\xe9 ou appuyez sur Y pour cr\xe9" "er un compte.", "Choisissez une identit\xe9."},
+            {"SID_OL_SELECT_ACCOUNT", "W\xe4hlen Sie eine Spielerkennung oder dr\xfc" "cken Sie Y.", "W\xe4hlen Sie eine Spielerkennung."},
+            {"SID_OL_SELECT_ACCOUNT", "Seleziona un tag giocatore o premi il pulsante Y.", "Seleziona un tag giocatore."},
+            {"SID_OL_SELECT_ACCOUNT", "", ""},
+            {"SID_OL_SIGN_IN", "Now or never. Then", "Now or never. Then"},
+        };
+        for (i = 0; i < sizeof texts / sizeof texts[0]; ++i) {
+            size_t length = strlen(texts[i][1]), want = strlen(texts[i][2]);
+            initialize(texts[i][0]);
+            for (j = 0; j <= length; ++j) MEM16(heap_text + (uint32_t)j * 2u) = (unsigned char)texts[i][1][j];
+            MEM32(output + 4) = heap_text;
+            MEM32(output + 0x14) = (uint32_t)length;
+            MEM32(output + 0x18) = 63;
+            sub_0011C194();
+            assert(MEM32(output + 0x14) == want);
+            for (j = 0; j <= want; ++j) assert(MEM16(heap_text + (uint32_t)j * 2u) == (unsigned char)texts[i][2][j]);
+        }
+    }
+    for (i = 0; i < sizeof online_texts / sizeof online_texts[0]; ++i)
+        for (uint32_t language = 0; language < 7; ++language) {
+            const char *want = language < 5 ? online_texts[i].value[language] : NULL;
+            initialize(online_texts[i].key);
+            MEM32(0x3C5648) = language;
+            sub_0011C194();
+            assert(original_calls == !want && constructor_calls == !!want && g_esp == stack + 12);
+            if (!want) continue;
+            assert(strlen(want) < 128); /* reserved UTF-16 scratch */
+            for (j = 0; j <= strlen(want); ++j) assert(MEM16(heap_text + (uint32_t)j * 2u) == (unsigned char)want[j]);
+        }
     puts("PASS: 27 custom car labels, RET 8, guest string ownership, full register state and exact stock passthrough");
     return 0;
 }
