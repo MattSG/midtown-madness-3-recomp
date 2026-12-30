@@ -267,3 +267,37 @@ int live_search(const LiveState *s, int mode, int city, int car_class, int skill
     }
     return n;
 }
+
+int live_list(const uint8_t *row, int n, int max, int page, int *show)
+{
+    uint8_t keep[256] = {0};
+    int i, me = -1, left = max, players = 0, seen = 0, out = 0;
+    if (n > 256) n = 256;
+    for (i = 0; i < n; i++) {
+        if (row[i] & LIST_ME) me = i;
+        if (!(row[i] & LIST_TEAM)) players++;
+        else if (n > max && left > 1) { keep[i] = 1; left--; }
+    }
+    if (n <= max) {
+        for (i = 0; i < n; i++) show[i] = i;
+        return n;
+    }
+    if (page >= 0) {
+        page %= (players + left - 1) / left;
+        for (i = 0; i < n; i++)
+            if (!(row[i] & LIST_TEAM) && seen++ / left == page) keep[i] = 1;
+    } else {
+        int each = left / 2 / (max - left > 1 ? max - left : 1), leaders = each;    /* half goes to the teams' first */
+        if (me >= 0) { keep[me] = 1; left--; }
+        for (i = 0; i < n && left; i++) {
+            if (row[i] & LIST_TEAM) leaders = each;
+            else if (!keep[i] && leaders > 0) { keep[i] = 1; leaders--; left--; }
+        }
+        for (i = 1; i < n && left; i++) {
+            if (me - i >= 0 && !keep[me - i]) { keep[me - i] = 1; left--; }
+            if (left && me + i < n && !keep[me + i]) { keep[me + i] = 1; left--; }
+        }
+    }
+    for (i = 0; i < n; i++) if (keep[i]) show[out++] = i;
+    return out;
+}

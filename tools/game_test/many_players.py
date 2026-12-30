@@ -14,6 +14,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
 from tools.game_test.run import Session
 
 PORT = 3075
+MODES = ("cruise", "checkpoint", "gold", "tag", "hunter", "stayaway")   # as Host Setup lists them
 QUIET = {"RECOMP_APU_DSP": "0", "RECOMP_NET": "nat", "MM3_LIVE_TRACE": "1"}
 FULL_RACE = 64
 
@@ -94,12 +95,12 @@ class Race:
         self.hosted, self.go, self.over = (threading.Event() for _ in range(3))
         self.boot, self.joined = threading.Semaphore(2), threading.Semaphore(0)
         self.driving = threading.Semaphore(0)
-        self.meters = [Meter(PORT) for _ in range(args.joiners)]
+        self.meters = [Meter(args.port) for _ in range(args.joiners)]
 
     def copy(self, i):
         a = self.args
         env = dict(QUIET, MM3_TIMING_CSV="ticks.csv", RECOMP_FPS_LIMIT=str(a.host_fps if i == 0 else a.joiner_fps),
-                   RECOMP_NET_PORT=str(PORT if i == 0 else PORT + 100 + i), MM3_LIVE_NAME="Host" if i == 0 else f"Real {i}")
+                   RECOMP_NET_PORT=str(a.port if i == 0 else a.port + 100 + i), MM3_LIVE_NAME="Host" if i == 0 else f"Real {i}")
         env.update({"RECOMP_NET_HOST": "1", "MM3_TEST_PLAYERS": str(a.standins)} if i == 0
                    else {"RECOMP_NET_PEERS": f"127.0.0.1:{self.meters[i - 1].port}"})
         try:
@@ -137,8 +138,8 @@ class Race:
         press(("start", 3), ("a", 7), ("down", .6), ("down", .6), *[("a", 2.5)] * 4)
         g.run({"steps": [{"action": "wait_log", "text": "[MM3_LIVE] Xbox Live menus", "timeout": 5}]})
         if i == 0:
-            press(("down", .6), ("down", .6), ("a", 2), *[("right", .15)] * (FULL_RACE - 2))
-            press(*[("a", 1.5)] * 6)
+            press(("down", .6), ("down", .6), ("a", 2))
+            press(("a", 1.5), *[("down", .4)] * MODES.index(self.args.mode), *[("a", 1.5)] * 5)
             g.wait(2)
             g.capture()
             self.hosted.set()
@@ -146,6 +147,10 @@ class Race:
                 while not self.joined.acquire(timeout=.5):
                     g.check()
             g.wait(4)
+            g.capture()                             # the lobby with everyone in it
+            if self.args.joiners > 7:               # and the end of its list
+                press(*[("down", .4)] * self.args.joiners)
+                g.capture()
             press(("x", 3))
             self.go.set()
         else:
@@ -191,12 +196,23 @@ class Race:
         want = 1 + self.args.joiners + self.args.standins
         for i, v in views.items():
             lost = apart(views[0], v)
+            # A console sends its own car only, so a stand-in's is not kept in step: cars in a crowd push it
+            # differently on each copy. The real players came first and have the lowest numbers.
+            real = sorted(c["number"] for c in views[0])[:1 + self.args.joiners]
+            result.setdefault("standins_elsewhere", {})[i] = sum(1 for n, m in lost.items() if m and n not in real)
+            lost = {n: m for n, m in lost.items() if m is None or n in real}
             if len(v) != want:
                 self.errors.append(f"copy {i} has {len(v)} cars, not {want}")
             if lost:
                 self.errors.append(f"copy {i} has cars elsewhere than the host (player: metres): {lost}")
         for g in self.copies.values():
             g.capture()
+        if self.args.mode not in ("cruise", "checkpoint"):      # over after 25 s (src/mm3_players.c); four pages of results
+            time.sleep(max(0, 35 - (time.monotonic() - start)))
+            for _ in range(4):
+                for g in self.copies.values():
+                    g.capture()
+                time.sleep(4)
         if result["traffic"]:
             down = max(t["down_kB_s"] for t in result["traffic"])
             result["host_upload_mbit_s"] = {n: upload(down, self.args.joiners, n) for n in (8, 16, 32, FULL_RACE)}
@@ -230,9 +246,11 @@ def main():
     p.add_argument("--exe", required=True)
     p.add_argument("--game-dir", required=True)
     p.add_argument("--save-template", required=True)
+    p.add_argument("--port", type=int, default=PORT, help="another for each run at the same time")
     p.add_argument("--output")
     p.add_argument("--standins", type=int, default=30)
     p.add_argument("--joiners", type=int, default=1)
+    p.add_argument("--mode", choices=MODES, default="cruise")
     p.add_argument("--host-fps", type=int, default=60)
     p.add_argument("--joiner-fps", type=int, default=30)
     p.add_argument("--hold", type=float, default=15, help="seconds measured in the race")
@@ -241,6 +259,8 @@ def main():
     args = p.parse_args()
     if args.standins < 0 or args.joiners < 0 or 1 + args.standins + args.joiners > FULL_RACE:
         p.error(f"at most {FULL_RACE} players, host included")
+    if args.joiners > 7 and not args.standins:
+        p.error("more than 8 players need a stand-in: a test with none hosts the menu's own 8")
     result = Race(args).run()
     print(json.dumps(result, indent=1))
     return 1 if result["errors"] else 0

@@ -179,8 +179,12 @@ second is full) and traffic.
 python tools/game_test/many_players.py --exe build/RelWithDebInfo/mm3_recomp.exe --game-dir game_files --save-template TPL --standins 60 --joiners 3
 ```
 
-Four real copies and 60 stand-ins ran at full speed with every car in place. Many consoles joining and voice
-need real copies (`--standins 0 --joiners 7`) or people.
+Four real copies and 60 stand-ins ran at full speed with every car in place, and so did 12 real copies
+(`--standins 1 --joiners 11 --joiner-fps 10`). Voice needs people.
+
+`--mode checkpoint|gold|tag|hunter|stayaway` runs another mode; the ones with a time limit are cut to 25 s and end in
+captures of the results. `--port` lets several runs go at the same time. A console sends its own car only, so
+stand-ins drift apart between copies in a crowd (`standins_elsewhere`); only real players' cars count as errors.
 
 ## Winning missions (`mission_win.py`)
 

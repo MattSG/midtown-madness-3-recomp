@@ -67,4 +67,12 @@ int live_answer(LiveState *s, uint64_t from, int accepted);
 /* Joinable games matching the filters (-1: any), into out; returns the count. */
 int live_search(const LiveState *s, int mode, int city, int car_class, int skill, const LiveGame *out[LIVE_PLAYERS]);
 
+/* A list of n players too long for the screen: which rows to show, at most max,
+ * in order, into show; returns how many. row: LIST_TEAM a team's own row, LIST_ME
+ * this player's. page < 0 (racing): the leaders and those around this player.
+ * Otherwise the page, wrapping, for a screen that shows everyone in turn. */
+#define LIST_TEAM 1
+#define LIST_ME   2
+int live_list(const uint8_t *row, int n, int max, int page, int *show);
+
 #endif

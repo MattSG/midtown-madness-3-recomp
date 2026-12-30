@@ -76,8 +76,9 @@ function(mm3_prepare_generated_sources out RECOMP_GEN_DIR)
         sub_0016FC89 sub_001EA16C   # hold the race: engine timer counter, race camera matrix
         sub_000CF2DA                # car lamps: one lamp node of a car
         sub_00019ED1)               # full-detail cars: the string insert that adds "_lod1"
-    # Playing sounds (src/mm3_sound_list.c): destructor, removal through the handle, the frame's walk.
-    list(APPEND MM3_DEFINITION_ONLY_FUNCTIONS sub_000CC242 sub_000CE547 sub_000CE60F)
+    # Playing sounds (src/mm3_sound_list.c): destructor, removal through the handle, the frame's walk;
+    # the last free buffer for a sound in the world.
+    list(APPEND MM3_DEFINITION_ONLY_FUNCTIONS sub_000CC242 sub_000CE547 sub_000CE60F sub_00079626)
     # Street props (src/mm3_prop_budget.c): model queue allocator, the city renderer's draw.
     list(APPEND MM3_DEFINITION_ONLY_FUNCTIONS sub_00168BDD sub_0016A476)
     # Opponents never finish: race start, the script run that checkpoint reports end in.
@@ -99,6 +100,8 @@ function(mm3_prepare_generated_sources out RECOMP_GEN_DIR)
         sub_0010B30F                # the PLAYERS option of a linked game
         sub_001216FC sub_00124270 sub_001217A5   # its System Link names
         sub_001F734A sub_001F735E   # numbers a joiner is told
+        sub_00088ADE                # says what stopped a race script
+        sub_00241E8F                # the players after a race, when too many to fit
         sub_002B2320                # how many consoles the network library can reach
         sub_00184593                # a race starts: cars for a test's stand-ins
         sub_00202777)               # its player numbers; stand-ins of a test (MM3_TEST_PLAYERS)

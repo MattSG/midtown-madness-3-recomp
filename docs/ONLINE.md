@@ -51,7 +51,10 @@ position reaches every player through the host's PC, so what counts is the host'
 
 Allow a third more for the link's own overhead. Tested with 64 cars at full speed, four of
 them real copies of the game on one PC and the rest stand-ins; not yet with that many people.
-The names on screen run off the bottom after about 28.
+All six game modes ran with 62.
+
+The player list in a race stops above the map: your own row, the first of each team and the rows
+around yours. The results show everyone in turn, a new page every 4 seconds. The lobby scrolls.
 
 ## By address instead
 

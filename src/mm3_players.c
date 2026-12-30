@@ -18,6 +18,7 @@
 #include "xbox_memory_layout.h"
 #include "mm3_live_state.h"
 #include "mm3_players.h"
+#include "mods/split_screen.h"
 
 #define STR_(x) #x
 #define STR(x)  STR_(x)
@@ -37,6 +38,36 @@ static uint32_t menu_number(uint32_t object, uint32_t kind)
     return xbox_GuestMapped(object, 4) ? object : 0;
 }
 
+/* Added to logic_general.lua, whose playerId names eight players and says -1 to
+ * the rest: no team, no score, and the race would not end. */
+static const char k_ids[] =
+"\n"
+"mm3_player_id = playerId\n"
+"function playerId(player)\n"
+"  local id = mm3_player_id(player)\n"
+"  if id == -1 and strsub(player, 0, 6) == \"Human-\" then return strsub(player, 6) + 1 end\n"
+"  return id\n"
+"end\n";
+
+/* MM3_TEST_PLAYERS=<n>, on the host: n more players without a console behind
+ * them, to fill a race on one PC (tools/game_test/many_players.py). They are
+ * made as split screen makes its own, with no connection, so joiners get their
+ * cars from the host like any other. They roll to and fro where they start. */
+#define MAX_STANDINS (LIVE_ROOM - 1)
+static uint32_t s_standin[MAX_STANDINS];
+static int s_standins;
+
+static int standins_wanted(void)
+{
+    static int n = -1;
+    if (n < 0) {
+        const char *e = getenv("MM3_TEST_PLAYERS");
+        n = e ? atoi(e) : 0;
+        n = n < 0 ? 0 : n > MAX_STANDINS ? MAX_STANDINS : n;
+    }
+    return n;
+}
+
 static void raise_players_option(uint32_t button)
 {
     uint32_t profile, variable, most;
@@ -45,7 +76,8 @@ static void raise_players_option(uint32_t button)
     most = menu_number(MEM32(button + 0x70), 0x372308u);
     if (!most || MEM32(most) != 8 || variable != profile + 0x18 + 0x154) return;    /* the profile's PLAYERS */
     if (mm3_live_linked()) MEM32(most) = LIVE_ROOM;
-    else if (MEM32(variable) > 8) MEM32(variable) = 8;      /* saved by a linked game */
+    if (mm3_live_linked() && standins_wanted()) MEM32(variable) = LIVE_ROOM;
+    if (!mm3_live_linked() && MEM32(variable) > 8) MEM32(variable) = 8;      /* saved by a linked game */
 }
 
 /* An option button draws itself: +64 variable, +70 most. Loading is
@@ -103,25 +135,6 @@ static const char k_places[] =
 "  spawn_location[1] = first\n"
 "  spawn_random = random\n"
 "end\n";
-
-/* MM3_TEST_PLAYERS=<n>, on the host: n more players without a console behind
- * them, to fill a race on one PC (tools/game_test/many_players.py). They are
- * made as split screen makes its own, with no connection, so joiners get their
- * cars from the host like any other. They roll to and fro where they start. */
-#define MAX_STANDINS (LIVE_ROOM - 1)
-static uint32_t s_standin[MAX_STANDINS];
-static int s_standins;
-
-static int standins_wanted(void)
-{
-    static int n = -1;
-    if (n < 0) {
-        const char *e = getenv("MM3_TEST_PLAYERS");
-        n = e ? atoi(e) : 0;
-        n = n < 0 ? 0 : n > MAX_STANDINS ? MAX_STANDINS : n;
-    }
-    return n;
-}
 
 /* Bits a player's number and place take in the game's messages
  * (scripts/mm3_player_bits_seam.cmake). 4 is what a console sends. */
@@ -304,6 +317,44 @@ void mm3_players_move(uint32_t player)
     }
 }
 
+/* The players on screen, in a race (sub_00115B9E, 18 units a row) and after it
+ * (sub_00241E8F, 32 a row): the list at 431500, +4 to +8 pointers to its rows.
+ * A row's +3: this player's own, +4: a team's. The game shows every row, which
+ * runs over the map and off the screen; shown one after another it need not. */
+#define PLAYER_LIST 0x431500u
+static void with_list(void (*draw)(void), int max, int pages)
+{
+    static uint32_t rows, since, last, scratch;
+    uint32_t from = MEM32(PLAYER_LIST + 4), to = MEM32(PLAYER_LIST + 8), now = GetTickCount();
+    int n = (int)(to - from) / 4, show[256], count;
+    uint8_t row[256];
+    if (n <= max || n > 256 || mm3_split_cameras() || !xbox_GuestMapped(from, (uint32_t)n * 4) ||
+        !(scratch ? scratch : (scratch = guest_malloc(256 * 4)))) {
+        draw();
+        return;
+    }
+    for (int i = 0; i < n; i++) {
+        uint32_t at = MEM32(from + (uint32_t)i * 4);
+        row[i] = !at ? 0 : (uint8_t)((MEM8(at + 4) ? LIST_TEAM : 0) | (MEM8(at + 3) ? LIST_ME : 0));
+    }
+    if (pages) {                            /* from the first page each time the screen opens */
+        if (now - last > 1000 || rows != (uint32_t)n) since = now;
+        last = now;
+        rows = (uint32_t)n;
+    }
+    count = live_list(row, n, max, pages ? (int)((now - since) / 4000) : -1, show);
+    for (int i = 0; i < count; i++) MEM32(scratch + (uint32_t)i * 4) = MEM32(from + (uint32_t)show[i] * 4);
+    MEM32(PLAYER_LIST + 4) = scratch;
+    MEM32(PLAYER_LIST + 8) = scratch + (uint32_t)count * 4;
+    draw();
+    MEM32(PLAYER_LIST + 4) = from;
+    MEM32(PLAYER_LIST + 8) = to;
+}
+
+extern void sub_00115B9E_original(void), sub_00241E8F_original(void);
+void mm3_players_race_list(void) { with_list(sub_00115B9E_original, 14, 0); }   /* down to the map; mods/split_screen.c */
+void sub_00241E8F(void) { with_list(sub_00241E8F_original, 10, 1); }
+
 static int contains(const char *text, uint32_t length, const char *word)
 {
     uint32_t n = (uint32_t)strlen(word);
@@ -319,6 +370,20 @@ static void swap_same_length(char *text, uint32_t length, const char *from, cons
         if (!memcmp(text + i, from, n)) memcpy(text + i, to, n);
 }
 
+/* Lua's errormessage(ECX state, EDX text). The game keeps script errors to
+ * itself, and the race then goes on without whatever the script was doing. */
+extern void sub_00088ADE_original(void);
+void sub_00088ADE(void)
+{
+    static int said;
+    if (said < 20 && xbox_GuestMapped(g_edx, 200)) {
+        fprintf(stderr, "[MM3_SCRIPT] error: %.200s\n", (const char *)XBOX_PTR(g_edx));
+        fflush(stderr);
+        said++;
+    }
+    sub_00088ADE_original();
+}
+
 /* Around lua_dobuffer (gameplay_fixes.c): ECX state, EDX text, [ESP+4] length. */
 void mm3_players_script(void (*run)(void))
 {
@@ -332,14 +397,19 @@ void mm3_players_script(void (*run)(void))
     text = (char *)XBOX_PTR(g_edx);
     if (contains(text, length, "player_is_active[") || contains(text, length, "player_in_race[")) {
         swap_same_length(text, length, "1, 8, 1 do", "1," STR(LIVE_ROOM) ", 1 do");
+        if (standins_wanted())              /* a test's race is over soon */
+            swap_same_length(text, length, "60 * menuGetTimeLimit()", "25                     ");
         swap_same_length(text, length, "rand(8) + 1", "rand(" STR(LIVE_ROOM) ") +1");
     }
-    if (!contains(text, length, "function generalOnPlayerConnected(")) {
+    int general = contains(text, length, "function generalOnPlayerConnected(");
+    if (!general && !contains(text, length, "function playerId(")) {
         run();
         return;
     }
-    extra = (uint32_t)snprintf(k_general, sizeof k_general, "%s", k_places);
-    if (standins_wanted()) {                /* here the race's players exist, their cars not yet */
+    extra = (uint32_t)snprintf(k_general, sizeof k_general, "%s", general ? k_places : k_ids);
+    uint32_t link = 0, at;
+    while (general && (at = player_after(&link)) && at != s_standin[0]) {}
+    if (general && standins_wanted() && !at) {                /* here the race's players exist, their cars not yet */
         s_standins = 0;
         extra += (uint32_t)snprintf(k_general + extra, sizeof k_general - extra,
             /* sounds for a player without a console would all play here, more than the host has room for */

@@ -124,6 +124,34 @@ int main(void)
         assert(live_friend(&seen, &seen.other[0], game) & LIVE_RECEIVED_INVITE);
     }
 
+    /* A long player list: leaders and neighbours in a race, every player in turn after it. */
+    {
+        uint8_t row[66] = {0}, met[66] = {0};
+        int show[66], k, page;
+        assert(live_list(row, 14, 14, -1, show) == 14 && show[13] == 13);
+        for (int me = 0; me < 64; me++) {
+            memset(row, 0, sizeof row);
+            row[me] = LIST_ME;
+            assert(live_list(row, 64, 14, -1, show) == 14 && show[0] == 0);
+            for (k = 0; k < 14 && show[k] != me; k++) {}
+            assert(k < 14);
+            for (k = 1; k < 14; k++) assert(show[k] > show[k - 1]);
+        }
+        memset(row, 0, sizeof row);
+        row[0] = row[33] = LIST_TEAM;
+        row[5] = LIST_ME;                   /* the other team's first are there too */
+        assert(live_list(row, 66, 14, -1, show) == 14);
+        for (k = 0; k < 14 && show[k] != 33; k++) {}
+        assert(k < 13 && show[k + 1] == 34);
+        for (page = 0; page < 8; page++) {
+            int count = live_list(row, 66, 10, page, show);
+            assert(count == 10 && show[0] == 0);
+            for (k = 0; k < count; k++) met[show[k]] = 1;
+        }
+        for (k = 0; k < 66; k++) assert(met[k]);
+        assert(live_list(row, 66, 10, 8, show) == 10 && show[1] == 1);
+    }
+
     /* Signing out is leaving. */
     tell(&a, &b, 9000);
     a.me.state = 0;
